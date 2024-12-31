@@ -5,8 +5,8 @@ import com.arlenet.sqlparser.enums.DatabaseType;
 
 public class NextSqlParserFactory {
 
+
     public static NextSqlParser getInstance(Environment environment) {
-        DatabaseType databaseType = environment.getDatabaseType();
-        return NextSqlParserLoader.getParserInstance(databaseType.getParserClass());
+        return NextSqlParserLoader.getParserInstance(environment);
     }
 }

@@ -8,10 +8,10 @@ import com.arlenet.sqlparser.enums.DatabaseType;
 
 import java.util.List;
 
-public class NextSqlParserTest {
+public class PrestoSqlParserTest {
     public static void main(String[] args) {
         Environment env = new Environment();
-        env.setDatabaseType(DatabaseType.SPARK);
+        env.setDatabaseType(DatabaseType.PRESTO);
         NextSqlParser parser = NextSqlParserFactory.getInstance(env);
 
         String sql = "select * from a,b,c";

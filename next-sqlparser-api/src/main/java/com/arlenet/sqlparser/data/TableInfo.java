@@ -1,9 +1,11 @@
 package com.arlenet.sqlparser.data;
 
 import com.arlenet.sqlparser.enums.OperatorType;
+import lombok.AllArgsConstructor;
 import lombok.Data;
 
 @Data
+@AllArgsConstructor
 public class TableInfo {
     private String catalog;
 
@@ -12,4 +14,6 @@ public class TableInfo {
     private String table;
 
     private OperatorType operatorType;
+
+
 }

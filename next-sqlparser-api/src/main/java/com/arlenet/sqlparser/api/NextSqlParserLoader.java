@@ -1,5 +1,8 @@
 package com.arlenet.sqlparser.api;
 
+import com.arlenet.sqlparser.constants.Environment;
+import com.arlenet.sqlparser.enums.DatabaseType;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.ServiceLoader;
@@ -17,7 +20,7 @@ public class NextSqlParserLoader {
         }
     }
 
-    public static NextSqlParser getParserInstance(String className) {
+    public static NextSqlParser getParserInstance(Environment environment) {
         if(sqlParserLoader == null) {
             synchronized (NextSqlParserLoader.class) {
                 if(sqlParserLoader == null) {
@@ -25,9 +28,10 @@ public class NextSqlParserLoader {
                 }
             }
         }
-        NextSqlParser parser = sqlParserLoader.sqlParserMap.get(className);
+        DatabaseType databaseType = environment.getDatabaseType();
+        NextSqlParser parser = sqlParserLoader.sqlParserMap.get(databaseType.getParserClass());
         if(parser == null) {
-            throw new RuntimeException("No parser found for class: " + className);
+            throw new RuntimeException("No parser found for database type: " + databaseType);
         }
         return parser;
     }
