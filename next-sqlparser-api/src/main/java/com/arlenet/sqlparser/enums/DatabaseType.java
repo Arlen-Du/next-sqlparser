@@ -1,5 +1,8 @@
 package com.arlenet.sqlparser.enums;
 
+import lombok.Getter;
+
+@Getter
 public enum DatabaseType {
     SPARK("com.arlenet.sqlparser.spark.SparkSqlParser"),
     PRESTO("com.arlenet.sqlparser.presto.PrestoSqlParser"),
@@ -9,9 +12,5 @@ public enum DatabaseType {
 
     DatabaseType(String parserClass) {
         this.parserClass = parserClass;
-    }
-
-    public String getParserClass() {
-        return parserClass;
     }
 }

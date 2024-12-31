@@ -5,7 +5,6 @@ import com.arlenet.sqlparser.data.TableInfo;
 import com.arlenet.sqlparser.enums.OperatorType;
 
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 public class SparkSqlParser implements NextSqlParser {
