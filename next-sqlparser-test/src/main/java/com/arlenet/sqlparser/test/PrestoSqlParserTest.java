@@ -11,7 +11,7 @@ import java.util.List;
 public class PrestoSqlParserTest {
     public static void main(String[] args) {
         Environment env = new Environment();
-        env.setDatabaseType(DatabaseType.PRESTO);
+        env.setDatabaseType(DatabaseType.Presto);
         NextSqlParser parser = NextSqlParserFactory.getInstance(env);
 
         String sql = "select * from a,b,c";

@@ -6,5 +6,6 @@ public class NextSqlParserFactory {
 
     public static NextSqlParser getInstance(Environment environment) {
         return NextSqlParserLoader.getParserInstance(environment);
+
     }
 }

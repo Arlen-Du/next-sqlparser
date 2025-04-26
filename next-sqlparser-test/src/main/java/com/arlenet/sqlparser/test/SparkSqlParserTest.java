@@ -11,7 +11,7 @@ import java.util.List;
 public class SparkSqlParserTest {
     public static void main(String[] args) {
         Environment env = new Environment();
-        env.setDatabaseType(DatabaseType.SPARK);
+        env.setDatabaseType(DatabaseType.Spark);
         NextSqlParser parser = NextSqlParserFactory.getInstance(env);
 
         String sql = "select * from a,b,c";
