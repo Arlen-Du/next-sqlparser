@@ -9,4 +9,7 @@ public enum OperatorType {
     UPDATE,
     DELETE,
     SELECT,
+    CREATE_TABLE_AS_SELECT,
+    CREATE_VIEW,
+    MERGE
 }
