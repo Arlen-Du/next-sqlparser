@@ -13,6 +13,7 @@ import com.facebook.presto.sql.tree.AliasedRelation;
 import com.facebook.presto.sql.tree.AllColumns;
 import com.facebook.presto.sql.tree.AstVisitor;
 import com.facebook.presto.sql.tree.ColumnDefinition;
+import com.facebook.presto.sql.tree.CreateMaterializedView;
 import com.facebook.presto.sql.tree.CreateTable;
 import com.facebook.presto.sql.tree.CreateTableAsSelect;
 import com.facebook.presto.sql.tree.CreateView;
@@ -52,6 +53,7 @@ import com.facebook.presto.sql.tree.TableSubquery;
 import com.facebook.presto.sql.tree.Unnest;
 import com.facebook.presto.sql.tree.Update;
 import com.facebook.presto.sql.tree.UpdateAssignment;
+import com.facebook.presto.sql.tree.Use;
 import com.facebook.presto.sql.tree.With;
 import com.facebook.presto.sql.tree.WithQuery;
 
@@ -72,7 +74,7 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
 
     public PrestoSqlLineageAstVisitor(LineageContext context) {
         this.context = context;
-        this.rootScope = new Scope(null);
+        this.rootScope = new Scope(null, context.getSessionViews());
     }
 
     public Scope getRootScope() {
@@ -127,8 +129,26 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
 
     @Override
     protected Void visitCreateView(CreateView node, Scope parentScope) {
-        registerQualifiedTable(node.getName(), null, OperatorType.CREATE_VIEW);
+        TableInfo viewTable = registerQualifiedTable(node.getName(), null, OperatorType.CREATE_VIEW);
         this.rootScope = analyzeQuery(node.getQuery(), parentScope);
+        context.registerSessionView(viewTable, this.rootScope);
+        return null;
+    }
+
+    @Override
+    protected Void visitCreateMaterializedView(CreateMaterializedView node, Scope parentScope) {
+        TableInfo viewTable = registerQualifiedTable(node.getName(), null, OperatorType.CREATE_VIEW);
+        this.rootScope = analyzeQuery(node.getQuery(), parentScope);
+        context.registerSessionView(viewTable, this.rootScope);
+        return null;
+    }
+
+    @Override
+    protected Void visitUse(Use node, Scope parentScope) {
+        node.getCatalog().ifPresent(cat -> context.setSwitchedCatalog(cat.getValue()));
+        if (node.getSchema() != null) {
+            context.setSwitchedDatabase(node.getSchema().getValue());
+        }
         return null;
     }
 
@@ -372,12 +392,15 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
     private RelationSource resolveQualifiedOrPhysicalRelation(
             QualifiedName name, String alias, List<String> colAliases, Scope scope) {
         List<String> origParts = name.getOriginalParts();
-        if (origParts.size() == 1) {
-            String singleName = origParts.get(0);
-            Scope cteScope = scope.findCte(singleName);
+        if (!origParts.isEmpty()) {
+            String fullName = String.join(".", origParts);
+            Scope cteScope = scope.findCte(fullName);
+            if (cteScope == null && origParts.size() == 1) {
+                cteScope = scope.findCte(origParts.get(0));
+            }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
-                        cteScope, alias != null ? alias : singleName, colAliases);
+                        cteScope, alias != null ? alias : origParts.get(origParts.size() - 1), colAliases);
             }
         }
         TableInfo tableInfo = registerQualifiedTable(name, alias, OperatorType.SELECT);

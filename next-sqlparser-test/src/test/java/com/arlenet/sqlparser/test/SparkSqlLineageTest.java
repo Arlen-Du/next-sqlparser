@@ -11,6 +11,7 @@ import com.arlenet.sqlparser.data.TableInfo;
 import com.arlenet.sqlparser.enums.ConditionType;
 import com.arlenet.sqlparser.enums.DatabaseType;
 import com.arlenet.sqlparser.enums.OperatorType;
+import com.arlenet.sqlparser.exception.SqlParseException;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -21,6 +22,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -201,5 +203,40 @@ public class SparkSqlLineageTest {
                 .collect(Collectors.toSet());
         assertTrue(joinCols.contains("dwd.target_orders.id"));
         assertTrue(joinCols.contains("ods.delta_orders.order_id"));
+    }
+
+    @Test
+    public void testMultiStatementScriptAndMultiInsert() {
+        String script = "-- Step 1: switch database\n" +
+                "USE dws;\n" +
+                "-- Step 2: create temp view with ';' inside string literal\n" +
+                "CREATE TEMPORARY VIEW tmp_orders AS\n" +
+                "SELECT id, user_id, amount FROM ods.orders WHERE note != 'a;b';\n" +
+                "-- Step 3: multi-insert into two target tables\n" +
+                "FROM tmp_orders\n" +
+                "INSERT OVERWRITE TABLE order_summary_a SELECT user_id, SUM(amount) AS amt GROUP BY user_id\n" +
+                "INSERT INTO TABLE order_summary_b SELECT id, amount;";
+
+        List<SqlLineageResult> results = getParser().parseLineages(script);
+        assertEquals(4, results.size());
+
+        SqlLineageResult branchA = results.get(2);
+        assertEquals("dws.order_summary_a", branchA.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(Collections.singleton("ods.orders.amount"),
+                branchA.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+
+        SqlLineageResult branchB = results.get(3);
+        assertEquals("dws.order_summary_b", branchB.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(Collections.singleton("ods.orders.id"),
+                branchB.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testSparkSyntaxErrorThrowsSqlParseException() {
+        assertThrows(SqlParseException.class, () -> getParser().parseLineage("SELECT * FORM users"));
     }
 }

@@ -31,7 +31,7 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
     public SparkSqlLineageAstVisitor(LineageContext context, CharStream inputCharStream) {
         this.context = context;
         this.inputCharStream = inputCharStream;
-        this.currentScope = new Scope(null);
+        this.currentScope = new Scope(null, context.getSessionViews());
         this.rootScope = this.currentScope;
     }
 
@@ -72,19 +72,58 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     @Override
+    public Void visitUse(SqlBaseParser.UseContext ctx) {
+        List<String> parts = extractMultipartIdentifier(ctx.multipartIdentifier());
+        if (parts.size() >= 2) {
+            context.setSwitchedCatalog(parts.get(parts.size() - 2));
+            context.setSwitchedDatabase(parts.get(parts.size() - 1));
+        } else if (parts.size() == 1) {
+            context.setSwitchedDatabase(parts.get(0));
+        }
+        return null;
+    }
+
+    @Override
+    public Void visitUseNamespace(SqlBaseParser.UseNamespaceContext ctx) {
+        List<String> parts = extractMultipartIdentifier(ctx.multipartIdentifier());
+        if (!parts.isEmpty()) {
+            context.setSwitchedDatabase(parts.get(parts.size() - 1));
+        }
+        return null;
+    }
+
+    @Override
     public Void visitMultiInsertQuery(SqlBaseParser.MultiInsertQueryContext ctx) {
         Scope fromScope = new Scope(currentScope);
         this.currentScope = fromScope;
         if (ctx.fromClause() != null) {
             processFromClause(ctx.fromClause(), fromScope);
         }
+        Set<TableInfo> baseTables = new LinkedHashSet<>(context.getPhysicalTables());
+        List<com.arlenet.sqlparser.data.ConditionColumn> baseConds = new ArrayList<>(context.getConditionColumns());
+
         for (SqlBaseParser.MultiInsertQueryBodyContext body : ctx.multiInsertQueryBody()) {
-            handleInsertInto(body.insertInto());
+            List<String> tgtCols = new ArrayList<>();
+            TableInfo tgtTable = extractInsertTarget(body.insertInto(), tgtCols);
+
             Scope bodyScope = new Scope(fromScope);
             for (RelationSource rel : fromScope.getRelations()) {
                 bodyScope.addRelation(rel.getAlias(), rel);
             }
+            int condStart = context.getConditionColumns().size();
             processFromStatementBody(body.fromStatementBody(), bodyScope);
+
+            Set<TableInfo> branchTables = new LinkedHashSet<>(baseTables);
+            if (tgtTable != null) {
+                branchTables.add(tgtTable);
+            }
+            List<com.arlenet.sqlparser.data.ConditionColumn> branchConds = new ArrayList<>(baseConds);
+            if (context.getConditionColumns().size() > condStart) {
+                branchConds.addAll(context.getConditionColumns().subList(condStart, context.getConditionColumns().size()));
+            }
+
+            context.addMultiTargetResult(context.buildSingleResult(
+                    OperatorType.INSERT, tgtTable, tgtCols, branchTables, branchConds, bodyScope));
             this.rootScope = bodyScope;
         }
         return null;
@@ -120,7 +159,7 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
     @Override
     public Void visitCreateView(SqlBaseParser.CreateViewContext ctx) {
         List<String> parts = extractMultipartIdentifier(ctx.multipartIdentifier());
-        registerTableFromParts(parts, null, OperatorType.CREATE_VIEW);
+        TableInfo viewTable = registerTableFromParts(parts, null, OperatorType.CREATE_VIEW);
         if (ctx.identifierCommentList() != null) {
             for (SqlBaseParser.IdentifierCommentContext ic : ctx.identifierCommentList().identifierComment()) {
                 context.getInsertTargetColumns().add(cleanIdentifier(ic.identifier().getText()));
@@ -128,6 +167,7 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         if (ctx.query() != null) {
             this.rootScope = analyzeQuery(ctx.query(), currentScope);
+            context.registerSessionView(viewTable, this.rootScope);
         }
         return null;
     }
@@ -268,6 +308,23 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
                 context.getInsertTargetColumns().addAll(extractIdentifierList(iit.identifierList()));
             }
         }
+    }
+
+    private TableInfo extractInsertTarget(SqlBaseParser.InsertIntoContext ctx, List<String> targetColsOut) {
+        if (ctx instanceof SqlBaseParser.InsertOverwriteTableContext) {
+            SqlBaseParser.InsertOverwriteTableContext iot = (SqlBaseParser.InsertOverwriteTableContext) ctx;
+            if (iot.identifierList() != null) {
+                targetColsOut.addAll(extractIdentifierList(iot.identifierList()));
+            }
+            return registerTableFromParts(extractMultipartIdentifier(iot.multipartIdentifier()), null, OperatorType.INSERT);
+        } else if (ctx instanceof SqlBaseParser.InsertIntoTableContext) {
+            SqlBaseParser.InsertIntoTableContext iit = (SqlBaseParser.InsertIntoTableContext) ctx;
+            if (iit.identifierList() != null) {
+                targetColsOut.addAll(extractIdentifierList(iit.identifierList()));
+            }
+            return registerTableFromParts(extractMultipartIdentifier(iit.multipartIdentifier()), null, OperatorType.INSERT);
+        }
+        return null;
     }
 
     private Scope analyzeQuery(SqlBaseParser.QueryContext ctx, Scope parentScope) {
@@ -449,17 +506,48 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
         } else if (primary instanceof SqlBaseParser.AliasedRelationContext) {
             SqlBaseParser.AliasedRelationContext arc = (SqlBaseParser.AliasedRelationContext) primary;
             processRelation(arc.relation(), scope);
+        } else if (primary instanceof SqlBaseParser.TableValuedFunctionContext) {
+            SqlBaseParser.FunctionTableContext ft = ((SqlBaseParser.TableValuedFunctionContext) primary).functionTable();
+            String alias = extractTableAlias(ft.tableAlias());
+            List<String> colAliases = extractTableColumnAliases(ft.tableAlias());
+            if (colAliases.isEmpty()) {
+                colAliases = Collections.singletonList("col");
+            }
+            Set<ColumnInfo> inputCols = new LinkedHashSet<>();
+            if (ft.expression() != null) {
+                for (SqlBaseParser.ExpressionContext expr : ft.expression()) {
+                    inputCols.addAll(extractColumnsFromExpression(expr, scope));
+                }
+            }
+            scope.addRelation(alias, new RelationSource.LateralViewSource(alias, colAliases, inputCols));
+        } else if (primary instanceof SqlBaseParser.InlineTableDefault2Context) {
+            SqlBaseParser.InlineTableContext inline = ((SqlBaseParser.InlineTableDefault2Context) primary).inlineTable();
+            String alias = extractTableAlias(inline.tableAlias());
+            List<String> colAliases = extractTableColumnAliases(inline.tableAlias());
+            Scope inlineScope = new Scope(scope);
+            if (!colAliases.isEmpty()) {
+                for (String colAlias : colAliases) {
+                    inlineScope.addOutputColumn(OutputColumn.builder()
+                            .name(colAlias)
+                            .expression(colAlias)
+                            .build());
+                }
+            }
+            scope.addRelation(alias, new RelationSource.SubquerySource(inlineScope, alias, colAliases));
         }
     }
 
     private RelationSource resolveMultipartOrPhysicalRelation(
             List<String> parts, String alias, List<String> colAliases, Scope scope) {
-        if (parts.size() == 1) {
-            String singleName = parts.get(0);
-            Scope cteScope = scope.findCte(singleName);
+        if (!parts.isEmpty()) {
+            String fullName = String.join(".", parts);
+            Scope cteScope = scope.findCte(fullName);
+            if (cteScope == null && parts.size() == 1) {
+                cteScope = scope.findCte(parts.get(0));
+            }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
-                        cteScope, alias != null ? alias : singleName, colAliases);
+                        cteScope, alias != null ? alias : parts.get(parts.size() - 1), colAliases);
             }
         }
         TableInfo tableInfo = registerTableFromParts(parts, alias, OperatorType.SELECT);

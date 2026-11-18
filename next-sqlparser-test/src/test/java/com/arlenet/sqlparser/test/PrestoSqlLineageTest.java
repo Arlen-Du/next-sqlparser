@@ -8,14 +8,17 @@ import com.arlenet.sqlparser.data.SqlLineageResult;
 import com.arlenet.sqlparser.enums.ConditionType;
 import com.arlenet.sqlparser.enums.DatabaseType;
 import com.arlenet.sqlparser.enums.OperatorType;
+import com.arlenet.sqlparser.exception.SqlParseException;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -142,5 +145,23 @@ public class PrestoSqlLineageTest {
                 .map(ColumnInfo::getFullColumnName)
                 .collect(Collectors.toSet());
         assertEquals(Collections.singleton("hive.dwd.fact_orders.pay_amt"), havingCols);
+    }
+
+    @Test
+    public void testPrestoMultiStatementAndSyntaxError() {
+        String script = "USE hive.dws;\n" +
+                "CREATE VIEW v_active_users AS SELECT id, name FROM hive.ods.users WHERE status = 'ACTIVE';\n" +
+                "INSERT INTO active_user_names SELECT id, name FROM v_active_users;";
+
+        List<SqlLineageResult> results = getParser().parseLineages(script);
+        assertEquals(3, results.size());
+        SqlLineageResult insertRes = results.get(2);
+        assertEquals("hive.dws.active_user_names", insertRes.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(Collections.singleton("hive.ods.users.name"),
+                insertRes.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+
+        assertThrows(SqlParseException.class, () -> getParser().parseLineage("SELECT * FORM hive.ods.users"));
     }
 }

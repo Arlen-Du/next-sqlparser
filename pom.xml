@@ -14,6 +14,7 @@
         <module>next-sqlparser-api</module>
         <module>sqlparser-spark</module>
         <module>sqlparser-presto</module>
+        <module>sqlparser-starrocks</module>
         <module>next-sqlparser-test</module>
     </modules>
 
@@ -42,6 +43,11 @@
             <dependency>
                 <groupId>com.arlenet</groupId>
                 <artifactId>sqlparser-presto</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>sqlparser-starrocks</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

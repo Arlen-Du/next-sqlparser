@@ -1,163 +1,127 @@
 # next-sqlparser
 
-[![Java Version](https://img.shields.io/badge/Java-11+-orange.svg)](https://www.oracle.com/java/)
+[![Java Version](https://img.shields.io/badge/Java-8+-orange.svg)](https://www.oracle.com/java/)
 [![Maven](https://img.shields.io/badge/Maven-3.6+-blue.svg)](https://maven.apache.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-一个多数据库SQL解析器，支持Spark、Presto和StarRocks等多种数据库的SQL语句解析。
+一个多数据库 SQL 血缘解析器，支持 **Apache Spark SQL**、**Presto** 和 **StarRocks** 等主流数仓引擎的表级血缘、字段级血缘以及关联/过滤条件字段提取。
 
 ## 功能特性
 
-- 🚀 **多数据库支持**：支持Spark、Presto、StarRocks等主流数据库
-- 📊 **表信息提取**：准确提取SQL中的表名、别名、目录和数据库信息
-- 🔍 **操作类型识别**：识别SQL中的操作类型（SELECT、INSERT、UPDATE、DELETE等）
-- 🏗️ **模块化设计**：采用SPI机制，便于扩展新的数据库支持
-- 📦 **轻量级依赖**：使用Lombok减少样板代码，依赖简洁
+- 🚀 **多数据库支持**：支持 Spark SQL（ANTLR4）、Presto（`presto-parser`）和 StarRocks（ANTLR4）
+- 📊 **表级血缘解析**：识别读写物理表、目录（Catalog）、数据库（Database）、表别名及操作类型（`SELECT`、`INSERT`、`CREATE_TABLE_AS_SELECT`、`CREATE_VIEW`、`UPDATE`、`DELETE`、`MERGE`）
+- 🔗 **字段级血缘穿透**：支持 CTE（`WITH`）、多层嵌套子查询、`UNION/INTERSECT/EXCEPT`、`LATERAL VIEW EXPLODE` / `UNNEST`、表值函数、窗口函数、`CASE WHEN`、`MERGE INTO` 等复杂 SQL 的字段血缘直达物理表
+- 🔍 **关联与过滤字段收集**：精确提取 `JOIN ON/USING`、`WHERE`、`GROUP BY`、`HAVING`、`ORDER BY` 中涉及的底层物理表字段
+- 📜 **多语句脚本解析**：支持按 `;` 安全切分 SQL 脚本，支持跨语句的 `USE db` 切换、临时视图/物化视图血缘穿透及 Spark 多路插入（Multi-Insert）
+- 🧩 **可选元数据注入**：通过 `MetadataProvider` 精确展开 `SELECT *` 与无列名 `INSERT`
+- 🏗️ **SPI 模块化扩展**：采用 Java SPI 机制与作用域推导引擎，易于扩展新的数据库方言
 
 ## 项目结构
 
-```
+```text
 next-sqlparser/
-├── next-sqlparser-api/          # 核心API模块
-│   └── src/main/java/
-│       └── com/arlenet/sqlparser/
-│           ├── api/             # 解析接口定义
-│           ├── data/            # 数据模型
-│           ├── enums/           # 枚举类型
-│           └── constants/       # 常量定义
-├── sqlparser-presto/            # Presto解析器实现
-├── sqlparser-spark/             # Spark解析器实现
-├── next-sqlparser-test/         # 测试模块
-└── pom.xml                      # 根POM文件
+├── next-sqlparser-api/          # 核心 API、血缘数据模型与通用作用域推导引擎
+│   └── src/main/java/com/arlenet/sqlparser/
+│       ├── api/                 # NextSqlParser、MetadataProvider、Factory & Loader
+│       ├── constants/           # Environment 环境配置
+│       ├── data/                # TableInfo、ColumnInfo、ColumnLineage、ConditionColumn、SqlLineageResult
+│       ├── enums/               # DatabaseType、OperatorType、ConditionType
+│       ├── exception/           # SqlParseException 统一解析异常
+│       ├── lineage/             # Scope、RelationSource、OutputColumn、LineageContext
+│       └── util/                # SqlSplitter 多语句切分工具
+├── sqlparser-spark/             # Spark SQL 解析器（基于 Spark 官方 ANTLR4 语法）
+├── sqlparser-presto/            # Presto SQL 解析器（基于官方 presto-parser）
+├── sqlparser-starrocks/         # StarRocks SQL 解析器（基于 StarRocks 官方 ANTLR4 语法）
+├── next-sqlparser-test/         # JUnit 5 单元测试与示例工程
+└── pom.xml                      # 聚合根 POM 文件
 ```
 
 ## 快速开始
 
 ### 环境要求
 
-- Java 11 或更高版本
+- Java 8 或更高版本
 - Maven 3.6 或更高版本
 
-### 构建项目
+### 构建与测试
 
 ```bash
-# 克隆项目
-git clone <repository-url>
-cd next-sqlparser
-
-# 构建所有模块
-mvn clean install
+# 构建并运行全部单元测试
+mvn clean test
 ```
 
 ### 使用示例
 
+#### 1. 单条 SQL 表血缘与字段血缘解析
+
 ```java
 import com.arlenet.sqlparser.api.NextSqlParser;
 import com.arlenet.sqlparser.api.NextSqlParserFactory;
-import com.arlenet.sqlparser.data.TableInfo;
-import com.arlenet.sqlparser.constants.Environment;
+import com.arlenet.sqlparser.data.ColumnLineage;
+import com.arlenet.sqlparser.data.SqlLineageResult;
+import com.arlenet.sqlparser.enums.ConditionType;
 import com.arlenet.sqlparser.enums.DatabaseType;
-import java.util.List;
 
-// 创建Spark SQL解析器
-Environment environment = new Environment();
-environment.setDatabaseType(DatabaseType.Spark);
-NextSqlParser parser = NextSqlParserFactory.getInstance(environment);
+NextSqlParser parser = NextSqlParserFactory.getInstance(DatabaseType.Spark);
 
-// 解析SQL
-String sql = "SELECT * FROM users u JOIN orders o ON u.id = o.user_id WHERE o.amount > 100";
-List<TableInfo> tableList = parser.parseTableList(sql);
+String sql = "WITH cte_order AS (" +
+             "  SELECT user_id, SUM(amount) AS total_amt FROM ods.orders WHERE dt = '2026-11-18' GROUP BY user_id" +
+             ") " +
+             "INSERT OVERWRITE TABLE dws.user_report " +
+             "SELECT u.id AS uid, COALESCE(c.total_amt, 0) AS final_amt " +
+             "FROM dim.users u LEFT JOIN cte_order c ON u.id = c.user_id";
 
-// 输出解析结果
-for (TableInfo tableInfo : tableList) {
-    System.out.printf("表: %s.%s.%s, 别名: %s, 操作类型: %s%n",
-        tableInfo.getCatalog(),
-        tableInfo.getDatabase(),
-        tableInfo.getTable(),
-        tableInfo.getAlias(),
-        tableInfo.getOperatorType());
+SqlLineageResult result = parser.parseLineage(sql);
+
+// 1. 表级血缘
+System.out.println("目标表: " + result.getTableLineage().getTargetTable());
+System.out.println("来源表: " + result.getTableLineage().getSourceTables());
+
+// 2. 字段直接血缘
+for (ColumnLineage cl : result.getColumnLineages()) {
+    System.out.printf("字段血缘: %s <- %s%n", cl.getTargetColumn(), cl.getSourceColumns());
 }
+
+// 3. 关联与过滤条件字段
+System.out.println("JOIN 条件字段: " + result.getConditionColumnsByType(ConditionType.JOIN_ON));
+System.out.println("WHERE 过滤字段: " + result.getConditionColumnsByType(ConditionType.WHERE));
 ```
 
-## API文档
-
-### 核心接口
-
-#### NextSqlParser
-
-主要的SQL解析接口，提供表信息解析功能。
+#### 2. 多语句 SQL 脚本解析
 
 ```java
-public interface NextSqlParser {
-    /**
-     * 解析SQL并返回SQL中的表及其操作类型
-     * @param sql 要解析的SQL语句
-     * @return 表信息列表
-     */
-    List<TableInfo> parseTableList(final String sql);
-}
+String script = "USE ads;" +
+                "CREATE VIEW v_user_orders AS SELECT user_id, SUM(amount) AS amt FROM ods.orders GROUP BY user_id;" +
+                "INSERT INTO rpt_user SELECT user_id, amt FROM v_user_orders WHERE amt > 100;";
+
+List<SqlLineageResult> results = parser.parseLineages(script);
 ```
 
-#### TableInfo
-
-表信息数据模型，包含表的详细元数据。
+#### 3. 注入元数据展开 `SELECT *`
 
 ```java
-@Data
-@AllArgsConstructor
-public class TableInfo {
-    private String catalog;      // 目录名
-    private String database;     // 数据库名
-    private String table;        // 表名
-    private String alias;        // 表别名
-    private OperatorType operatorType; // 操作类型
-}
+Environment env = Environment.builder()
+        .databaseType(DatabaseType.Spark)
+        .defaultDatabase("default_db")
+        .metadataProvider((catalog, database, table) -> {
+            if ("users".equalsIgnoreCase(table)) {
+                return Arrays.asList("id", "username", "email");
+            }
+            return Collections.emptyList();
+        })
+        .build();
+
+SqlLineageResult result = parser.parseLineage("INSERT INTO users_bak SELECT * FROM users", env);
 ```
 
-### 支持的数据库类型
+## 支持的数据库类型
 
-| 数据库 | 枚举值 | 描述 |
-|--------|--------|------|
-| Spark | `DatabaseType.Spark` | Apache Spark SQL |
-| Presto | `DatabaseType.Presto` | Facebook Presto |
-| StarRocks | `DatabaseType.StarRocks` | StarRocks（原Apache Doris） |
-
-## 扩展支持
-
-项目采用Java SPI（Service Provider Interface）机制，可以轻松扩展支持新的数据库：
-
-1. 创建新的解析器实现类，实现 `NextSqlParser` 接口
-2. 在 `src/main/resources/META-INF/services/` 目录下创建服务配置文件
-3. 在 `DatabaseType` 枚举中添加新的数据库类型
-
-## 依赖说明
-
-### 核心依赖
-
-- **Lombok**：减少样板代码，提供数据注解支持
-- **JUnit Jupiter**：单元测试框架
-
-### 构建要求
-
-- Maven Compiler Plugin：Java 11+
-- UTF-8编码支持
-
-## 贡献指南
-
-1. Fork 项目
-2. 创建特性分支 (`git checkout -b feature/AmazingFeature`)
-3. 提交更改 (`git commit -m 'Add some AmazingFeature'`)
-4. 推送到分支 (`git push origin feature/AmazingFeature`)
-5. 打开 Pull Request
+| 数据库 | 枚举值 | 实现模块 | 解析引擎 |
+|--------|--------|----------|----------|
+| Spark | `DatabaseType.Spark` | `sqlparser-spark` | ANTLR4（Apache Spark 官方语法） |
+| Presto | `DatabaseType.Presto` | `sqlparser-presto` | `com.facebook.presto:presto-parser` |
+| StarRocks | `DatabaseType.StarRocks` | `sqlparser-starrocks` | ANTLR4（StarRocks 官方语法） |
 
 ## 许可证
 
 本项目采用 MIT 许可证 - 查看 [LICENSE](LICENSE) 文件了解详情。
-
-## 作者
-
-**arlen** - *项目创建者*
-
----
-
-如果这个项目对您有帮助，请给个 ⭐️ 支持一下！
