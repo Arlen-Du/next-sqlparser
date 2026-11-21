@@ -29,10 +29,11 @@ next-sqlparser/
 │       ├── exception/           # SqlParseException 统一解析异常
 │       ├── lineage/             # Scope、RelationSource、OutputColumn、LineageContext
 │       └── util/                # SqlSplitter 多语句切分工具
-├── sqlparser-spark/             # Spark SQL 解析器（基于 Spark 官方 ANTLR4 语法）
-├── sqlparser-presto/            # Presto SQL 解析器（基于官方 presto-parser）
-├── sqlparser-starrocks/         # StarRocks SQL 解析器（基于 StarRocks 官方 ANTLR4 语法）
-├── sqlparser-hive/              # Hive SQL 解析器（基于 ANTLR4 Hive v3 语法）
+├── next-sqlparser-plugins/      # 数据库方言解析器插件父模块
+│   ├── sqlparser-spark/         # Spark SQL 解析器（基于 Spark 官方 ANTLR4 语法）
+│   ├── sqlparser-presto/        # Presto SQL 解析器（基于官方 presto-parser）
+│   ├── sqlparser-starrocks/     # StarRocks SQL 解析器（基于 StarRocks 官方 ANTLR4 语法）
+│   └── sqlparser-hive/          # Hive SQL 解析器（基于 ANTLR4 Hive v3 语法）
 ├── next-sqlparser-test/         # JUnit 5 单元测试与示例工程
 └── pom.xml                      # 聚合根 POM 文件
 ```

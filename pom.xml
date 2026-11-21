@@ -12,10 +12,7 @@
 
     <modules>
         <module>next-sqlparser-api</module>
-        <module>sqlparser-spark</module>
-        <module>sqlparser-presto</module>
-        <module>sqlparser-starrocks</module>
-        <module>sqlparser-hive</module>
+        <module>next-sqlparser-plugins</module>
         <module>next-sqlparser-test</module>
     </modules>
 
