@@ -6,7 +6,8 @@ import lombok.Getter;
 public enum DatabaseType {
     Spark("com.arlenet.sqlparser.spark.SparkSqlParser"),
     Presto("com.arlenet.sqlparser.presto.PrestoSqlParser"),
-    StarRocks("com.arlenet.sqlparser.starrocks.StarRocksSqlParser");
+    StarRocks("com.arlenet.sqlparser.starrocks.StarRocksSqlParser"),
+    Hive("com.arlenet.sqlparser.hive.HiveSqlParser");
 
     final String parserClass;
 

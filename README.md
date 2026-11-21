@@ -4,11 +4,11 @@
 [![Maven](https://img.shields.io/badge/Maven-3.6+-blue.svg)](https://maven.apache.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-一个多数据库 SQL 血缘解析器，支持 **Apache Spark SQL**、**Presto** 和 **StarRocks** 等主流数仓引擎的表级血缘、字段级血缘以及关联/过滤条件字段提取。
+一个多数据库 SQL 血缘解析器，支持 **Apache Spark SQL**、**Presto**、**StarRocks** 和 **Apache Hive** 等主流数仓引擎的表级血缘、字段级血缘以及关联/过滤条件字段提取。
 
 ## 功能特性
 
-- 🚀 **多数据库支持**：支持 Spark SQL（ANTLR4）、Presto（`presto-parser`）和 StarRocks（ANTLR4）
+- 🚀 **多数据库支持**：支持 Spark SQL（ANTLR4）、Presto（`presto-parser`）、StarRocks（ANTLR4）和 Hive（ANTLR4）
 - 📊 **表级血缘解析**：识别读写物理表、目录（Catalog）、数据库（Database）、表别名及操作类型（`SELECT`、`INSERT`、`CREATE_TABLE_AS_SELECT`、`CREATE_VIEW`、`UPDATE`、`DELETE`、`MERGE`）
 - 🔗 **字段级血缘穿透**：支持 CTE（`WITH`）、多层嵌套子查询、`UNION/INTERSECT/EXCEPT`、`LATERAL VIEW EXPLODE` / `UNNEST`、表值函数、窗口函数、`CASE WHEN`、`MERGE INTO` 等复杂 SQL 的字段血缘直达物理表
 - 🔍 **关联与过滤字段收集**：精确提取 `JOIN ON/USING`、`WHERE`、`GROUP BY`、`HAVING`、`ORDER BY` 中涉及的底层物理表字段
@@ -32,6 +32,7 @@ next-sqlparser/
 ├── sqlparser-spark/             # Spark SQL 解析器（基于 Spark 官方 ANTLR4 语法）
 ├── sqlparser-presto/            # Presto SQL 解析器（基于官方 presto-parser）
 ├── sqlparser-starrocks/         # StarRocks SQL 解析器（基于 StarRocks 官方 ANTLR4 语法）
+├── sqlparser-hive/              # Hive SQL 解析器（基于 ANTLR4 Hive v3 语法）
 ├── next-sqlparser-test/         # JUnit 5 单元测试与示例工程
 └── pom.xml                      # 聚合根 POM 文件
 ```
@@ -121,6 +122,7 @@ SqlLineageResult result = parser.parseLineage("INSERT INTO users_bak SELECT * FR
 | Spark | `DatabaseType.Spark` | `sqlparser-spark` | ANTLR4（Apache Spark 官方语法） |
 | Presto | `DatabaseType.Presto` | `sqlparser-presto` | `com.facebook.presto:presto-parser` |
 | StarRocks | `DatabaseType.StarRocks` | `sqlparser-starrocks` | ANTLR4（StarRocks 官方语法） |
+| Hive | `DatabaseType.Hive` | `sqlparser-hive` | ANTLR4（Apache Hive v3 语法） |
 
 ## 许可证
 
