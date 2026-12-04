@@ -19,6 +19,7 @@
         <module>sqlparser-presto</module>
         <module>sqlparser-starrocks</module>
         <module>sqlparser-hive</module>
+        <module>sqlparser-huaweidws</module>
     </modules>
 
     <dependencies>

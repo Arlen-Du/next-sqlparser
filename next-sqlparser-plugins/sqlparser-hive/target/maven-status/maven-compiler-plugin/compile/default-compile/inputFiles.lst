@@ -1,7 +1,0 @@
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/src/main/java/com/arlenet/sqlparser/hive/HiveSqlLineageAstVisitor.java
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/src/main/java/com/arlenet/sqlparser/hive/HiveSqlParser.java
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/target/generated-sources/antlr4/com/arlenet/sqlparser/hive/HiveLexer.java
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/src/main/java/com/arlenet/sqlparser/hive/UpperCaseCharStream.java
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/target/generated-sources/antlr4/com/arlenet/sqlparser/hive/HiveParser.java
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/target/generated-sources/antlr4/com/arlenet/sqlparser/hive/HiveParserVisitor.java
-/Users/arlen/IdeaProjects/next-sqlparser/next-sqlparser-plugins/sqlparser-hive/target/generated-sources/antlr4/com/arlenet/sqlparser/hive/HiveParserBaseVisitor.java

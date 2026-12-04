@@ -1,0 +1,253 @@
+package com.arlenet.sqlparser.test;
+
+import com.arlenet.sqlparser.api.NextSqlParser;
+import com.arlenet.sqlparser.api.NextSqlParserFactory;
+import com.arlenet.sqlparser.constants.Environment;
+import com.arlenet.sqlparser.data.ColumnInfo;
+import com.arlenet.sqlparser.data.ColumnLineage;
+import com.arlenet.sqlparser.data.SqlLineageResult;
+import com.arlenet.sqlparser.enums.ConditionType;
+import com.arlenet.sqlparser.enums.DatabaseType;
+import com.arlenet.sqlparser.enums.OperatorType;
+import com.arlenet.sqlparser.exception.SqlParseException;
+import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Huawei DWS (GaussDB(DWS)) SQL 表血缘、字段血缘、MPP DDL/DML、多语句脚本及异常单元测试
+ */
+public class HuaweiDwsSqlLineageTest {
+
+    private NextSqlParser getParser() {
+        return NextSqlParserFactory.getInstance(DatabaseType.HuaweiDWS);
+    }
+
+    @Test
+    public void testDwsCteWithInsertAndPgOperators() {
+        String sql = "WITH valid_orders AS (\n" +
+                "    SELECT user_id, pay_amount::numeric(18, 2) AS amt, region\n" +
+                "    FROM ods.dws_orders\n" +
+                "    WHERE status = 'PAID' AND region ILIKE 'CN%'\n" +
+                ")\n" +
+                "INSERT INTO \"dws\".\"user_pay_summary\" (uid, full_name, total_amt)\n" +
+                "SELECT u.id,\n" +
+                "       u.first_name || '_' || u.last_name AS full_name,\n" +
+                "       COALESCE(SUM(o.amt), 0)::numeric(18, 2) AS total_amt\n" +
+                "FROM dim.dws_users u\n" +
+                "LEFT JOIN valid_orders o ON u.id = o.user_id\n" +
+                "GROUP BY u.id, u.first_name, u.last_name\n" +
+                "HAVING SUM(o.amt) > 100\n" +
+                "ORDER BY total_amt DESC";
+
+        SqlLineageResult result = getParser().parseLineage(sql);
+
+        assertEquals(OperatorType.INSERT, result.getOperatorType());
+        assertEquals("dws.user_pay_summary", result.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(2, result.getTableLineage().getSourceTables().size());
+
+        assertEquals(3, result.getColumnLineages().size());
+
+        ColumnLineage col0 = result.getColumnLineages().get(0);
+        assertEquals("dws.user_pay_summary.uid", col0.getTargetColumn().getFullColumnName());
+        assertEquals(Collections.singleton("dim.dws_users.id"),
+                col0.getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        ColumnLineage col1 = result.getColumnLineages().get(1);
+        assertEquals("dws.user_pay_summary.full_name", col1.getTargetColumn().getFullColumnName());
+        assertEquals(new HashSet<>(Arrays.asList("dim.dws_users.first_name", "dim.dws_users.last_name")),
+                col1.getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        ColumnLineage col2 = result.getColumnLineages().get(2);
+        assertEquals("dws.user_pay_summary.total_amt", col2.getTargetColumn().getFullColumnName());
+        assertEquals(Collections.singleton("ods.dws_orders.pay_amount"),
+                col2.getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        Set<String> joinCols = result.getConditionColumnsByType(ConditionType.JOIN_ON).stream()
+                .map(ColumnInfo::getFullColumnName)
+                .collect(Collectors.toSet());
+        assertEquals(new HashSet<>(Arrays.asList("dim.dws_users.id", "ods.dws_orders.user_id")), joinCols);
+
+        Set<String> whereCols = result.getConditionColumnsByType(ConditionType.WHERE).stream()
+                .map(ColumnInfo::getFullColumnName)
+                .collect(Collectors.toSet());
+        assertEquals(new HashSet<>(Arrays.asList("ods.dws_orders.status", "ods.dws_orders.region")), whereCols);
+
+        Set<String> havingCols = result.getConditionColumnsByType(ConditionType.HAVING).stream()
+                .map(ColumnInfo::getFullColumnName)
+                .collect(Collectors.toSet());
+        assertEquals(Collections.singleton("ods.dws_orders.pay_amount"), havingCols);
+    }
+
+    @Test
+    public void testDwsCreateTableAsWithDistributeAndWindow() {
+        String sql = "CREATE TABLE IF NOT EXISTS dws.order_rank\n" +
+                "WITH (ORIENTATION = COLUMN, COMPRESSION = MIDDLE)\n" +
+                "DISTRIBUTE BY HASH(user_id)\n" +
+                "AS\n" +
+                "SELECT o.user_id,\n" +
+                "       o.order_id,\n" +
+                "       ROW_NUMBER() OVER (PARTITION BY o.user_id ORDER BY o.amount DESC) AS rn\n" +
+                "FROM ods.orders o\n" +
+                "WHERE o.dt >= DATE '2026-01-01'";
+
+        SqlLineageResult result = getParser().parseLineage(sql);
+
+        assertEquals(OperatorType.CREATE_TABLE_AS_SELECT, result.getOperatorType());
+        assertEquals("dws.order_rank", result.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(1, result.getTableLineage().getSourceTables().size());
+        assertEquals(3, result.getColumnLineages().size());
+
+        ColumnLineage rnCol = result.getColumnLineages().get(2);
+        assertEquals("dws.order_rank.rn", rnCol.getTargetColumn().getFullColumnName());
+        assertEquals(new HashSet<>(Arrays.asList("ods.orders.user_id", "ods.orders.amount")),
+                rnCol.getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testDwsMergeInto() {
+        String sql = "MERGE INTO dwd.account_balance t\n" +
+                "USING (\n" +
+                "    SELECT acct_id, delta_amt, update_dt FROM ods.account_delta WHERE valid = true\n" +
+                ") s\n" +
+                "ON (t.acct_id = s.acct_id)\n" +
+                "WHEN MATCHED THEN\n" +
+                "    UPDATE SET t.balance = t.balance + s.delta_amt, t.last_dt = s.update_dt\n" +
+                "WHEN NOT MATCHED THEN\n" +
+                "    INSERT (acct_id, balance, last_dt)\n" +
+                "    VALUES (s.acct_id, s.delta_amt, s.update_dt)";
+
+        SqlLineageResult result = getParser().parseLineage(sql);
+
+        assertEquals(OperatorType.MERGE, result.getOperatorType());
+        assertEquals("dwd.account_balance", result.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(Collections.singleton("ods.account_delta"),
+                result.getTableLineage().getSourceTables().stream()
+                        .map(t -> t.getFullTableName())
+                        .collect(Collectors.toSet()));
+
+        ColumnLineage balanceLineage = result.getColumnLineages().stream()
+                .filter(c -> "balance".equals(c.getTargetColumn().getColumnName()))
+                .findFirst()
+                .orElseThrow(AssertionError::new);
+        assertEquals(new HashSet<>(Arrays.asList("dwd.account_balance.balance", "ods.account_delta.delta_amt")),
+                balanceLineage.getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        Set<String> joinCols = result.getConditionColumnsByType(ConditionType.JOIN_ON).stream()
+                .map(ColumnInfo::getFullColumnName)
+                .collect(Collectors.toSet());
+        assertEquals(new HashSet<>(Arrays.asList("dwd.account_balance.acct_id", "ods.account_delta.acct_id")), joinCols);
+    }
+
+    @Test
+    public void testDwsUpdateFromAndDeleteUsing() {
+        String updateSql = "UPDATE dwd.users u\n" +
+                "SET level = s.new_level, score = u.score + s.bonus\n" +
+                "FROM ods.user_upgrade s\n" +
+                "WHERE u.user_id = s.user_id AND s.active = true";
+
+        SqlLineageResult updateRes = getParser().parseLineage(updateSql);
+        assertEquals(OperatorType.UPDATE, updateRes.getOperatorType());
+        assertEquals("dwd.users", updateRes.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(2, updateRes.getColumnLineages().size());
+        assertEquals(Collections.singleton("ods.user_upgrade.new_level"),
+                updateRes.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+
+        String deleteSql = "DELETE FROM dwd.orders o\n" +
+                "USING ods.cancelled_orders c\n" +
+                "WHERE o.order_id = c.order_id";
+
+        SqlLineageResult deleteRes = getParser().parseLineage(deleteSql);
+        assertEquals(OperatorType.DELETE, deleteRes.getOperatorType());
+        assertEquals("dwd.orders", deleteRes.getTableLineage().getTargetTable().getFullTableName());
+        Set<String> whereCols = deleteRes.getConditionColumnsByType(ConditionType.WHERE).stream()
+                .map(ColumnInfo::getFullColumnName)
+                .collect(Collectors.toSet());
+        assertEquals(new HashSet<>(Arrays.asList("dwd.orders.order_id", "ods.cancelled_orders.order_id")), whereCols);
+    }
+
+    @Test
+    public void testDwsUnionAllAndLateralUnnest() {
+        String sql = "SELECT u.user_id, t.tag_val\n" +
+                "FROM ods.user_tags u\n" +
+                "CROSS JOIN LATERAL UNNEST(u.tags) AS t(tag_val)\n" +
+                "UNION ALL\n" +
+                "SELECT m.uid, m.tag_name\n" +
+                "FROM ods.manual_tags m";
+
+        SqlLineageResult result = getParser().parseLineage(sql);
+
+        assertEquals(OperatorType.SELECT, result.getOperatorType());
+        assertEquals(2, result.getColumnLineages().size());
+        assertEquals(new HashSet<>(Arrays.asList("ods.user_tags.tags", "ods.manual_tags.tag_name")),
+                result.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testDwsMultiStatementScriptWithSetSchemaAndMaterializedView() {
+        String script = "SET CURRENT_SCHEMA = ads;\n" +
+                "CREATE INCREMENTAL MATERIALIZED VIEW mv_user_orders\n" +
+                "DISTRIBUTE BY HASH(user_id)\n" +
+                "AS\n" +
+                "SELECT user_id, SUM(amount) AS total_amt\n" +
+                "FROM ods.orders\n" +
+                "GROUP BY user_id;\n" +
+                "INSERT INTO rpt_user_orders\n" +
+                "SELECT user_id, total_amt FROM mv_user_orders WHERE total_amt > 500;";
+
+        List<SqlLineageResult> results = getParser().parseLineages(script);
+        assertEquals(3, results.size());
+
+        SqlLineageResult insertRes = results.get(2);
+        assertEquals(OperatorType.INSERT, insertRes.getOperatorType());
+        assertEquals("ads.rpt_user_orders", insertRes.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(2, insertRes.getColumnLineages().size());
+        assertEquals(Collections.singleton("ods.orders.amount"),
+                insertRes.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testDwsSelectStarWithMetadataProvider() {
+        Environment env = Environment.builder()
+                .databaseType(DatabaseType.HuaweiDWS)
+                .defaultDatabase("ods")
+                .metadataProvider((catalog, database, table) -> {
+                    if ("users".equalsIgnoreCase(table)) {
+                        return Arrays.asList("id", "username", "email");
+                    }
+                    return Collections.emptyList();
+                })
+                .build();
+
+        SqlLineageResult result = getParser().parseLineage("INSERT INTO dws.users_bak SELECT * FROM users", env);
+        assertEquals("dws.users_bak", result.getTableLineage().getTargetTable().getFullTableName());
+        assertEquals(3, result.getColumnLineages().size());
+        assertEquals("dws.users_bak.email", result.getColumnLineages().get(2).getTargetColumn().getFullColumnName());
+        assertEquals(Collections.singleton("ods.users.email"),
+                result.getColumnLineages().get(2).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testDwsSyntaxErrorThrowsSqlParseException() {
+        String badSql = "SELECT * FORM ods.orders";
+        SqlParseException ex = assertThrows(SqlParseException.class, () -> getParser().parseLineage(badSql));
+        assertTrue(ex.getMessage() != null && !ex.getMessage().isEmpty());
+    }
+}
