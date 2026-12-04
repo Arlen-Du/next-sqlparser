@@ -93,8 +93,8 @@ public final class LineageGraphBuilder {
                         if (!srcAcc.id.equals(targetId)) {
                             String edgeKey = (srcAcc.id + "->" + targetId).toLowerCase(Locale.ROOT);
                             tableEdgeMap.putIfAbsent(edgeKey, GraphData.TableEdge.builder()
-                                    .source(srcAcc.id)
-                                    .target(targetId)
+                                    .source(normalizeId(srcAcc.id))
+                                    .target(normalizeId(targetId))
                                     .operatorType(opName)
                                     .build());
                         }
@@ -144,8 +144,8 @@ public final class LineageGraphBuilder {
                             if (!srcAcc.id.equals(tgtAcc.id)) {
                                 String tEdgeKey = (srcAcc.id + "->" + tgtAcc.id).toLowerCase(Locale.ROOT);
                                 tableEdgeMap.putIfAbsent(tEdgeKey, GraphData.TableEdge.builder()
-                                        .source(srcAcc.id)
-                                        .target(tgtAcc.id)
+                                        .source(normalizeId(srcAcc.id))
+                                        .target(normalizeId(tgtAcc.id))
                                         .operatorType(opName)
                                         .build());
                             }
@@ -196,7 +196,7 @@ public final class LineageGraphBuilder {
 
             nodes.add(GraphData.TableNode.builder()
                     .id(acc.id)
-                    .label(acc.id)
+                    .label(acc.label)
                     .catalog(acc.catalog)
                     .database(acc.database)
                     .table(acc.table)
@@ -245,7 +245,11 @@ public final class LineageGraphBuilder {
         String id = tableInfo.getFullTableName();
         String key = id.toLowerCase(Locale.ROOT);
         return map.computeIfAbsent(key, k -> new NodeAccumulator(
-                id, tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable()));
+                key, id, tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable()));
+    }
+
+    private static String normalizeId(String id) {
+        return id == null ? null : id.toLowerCase(Locale.ROOT);
     }
 
     private static String safeColName(String name) {
@@ -254,14 +258,16 @@ public final class LineageGraphBuilder {
 
     private static final class NodeAccumulator {
         final String id;
+        final String label;
         final String catalog;
         final String database;
         final String table;
         final Set<String> operatorTypes = new LinkedHashSet<>();
         final Map<String, GraphData.ColumnNode> columns = new LinkedHashMap<>();
 
-        NodeAccumulator(String id, String catalog, String database, String table) {
+        NodeAccumulator(String id, String label, String catalog, String database, String table) {
             this.id = id;
+            this.label = label;
             this.catalog = catalog;
             this.database = database;
             this.table = table;
@@ -270,7 +276,7 @@ public final class LineageGraphBuilder {
         GraphData.ColumnNode ensureColumn(String colName) {
             String key = colName.toLowerCase(Locale.ROOT);
             return columns.computeIfAbsent(key, k -> GraphData.ColumnNode.builder()
-                    .id(id + "." + colName)
+                    .id(id + "." + key)
                     .name(colName)
                     .build());
         }

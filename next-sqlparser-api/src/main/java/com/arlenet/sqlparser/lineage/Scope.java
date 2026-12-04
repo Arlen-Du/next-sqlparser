@@ -122,6 +122,12 @@ public class Scope {
             }
         }
 
+        // JOIN USING 明确限定了该合并列的来源关系，优先于表元数据的同名列匹配。
+        Set<ColumnInfo> usingResolved = usingColumnMap.get(columnName.toLowerCase(Locale.ROOT));
+        if (usingResolved != null && !usingResolved.isEmpty()) {
+            return new LinkedHashSet<>(usingResolved);
+        }
+
         // 2. 检查当前 Scope 中明确声明拥有该列的子查询/CTE 或带 Metadata 的物理表
         List<RelationSource> matchedRelations = new ArrayList<>();
         for (RelationSource rel : relations) {
@@ -135,12 +141,6 @@ public class Scope {
                 resolved.addAll(rel.resolveColumn(columnName));
             }
             return resolved;
-        }
-
-        // 2.5 检查 JOIN USING 显式关联列（避免多表 JOIN 时误归属到未参与该 USING 的其他表）
-        Set<ColumnInfo> usingResolved = usingColumnMap.get(columnName.toLowerCase(Locale.ROOT));
-        if (usingResolved != null && !usingResolved.isEmpty()) {
-            return new LinkedHashSet<>(usingResolved);
         }
 
         // 3. 若当前查询只有一个非 LateralView 数据源，直接绑定到该数据源

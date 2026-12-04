@@ -117,6 +117,11 @@ public class LineageWebServerTest {
         ParseResponse caseResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(caseReq)), ParseResponse.class);
         assertTrue(caseResp.isSuccess());
         assertEquals(3, caseResp.getMergedGraph().getNodes().size());
+        assertTrue(caseResp.getMergedGraph().getNodes().stream()
+                .anyMatch(n -> "dws.mid_a".equals(n.getId()) && "DWS.MID_A".equals(n.getLabel())));
+        assertTrue(caseResp.getMergedGraph().getColumnEdges().stream()
+                .anyMatch(e -> "dws.mid_a.id".equals(e.getSourceId())
+                        && "ads.final_b.id".equals(e.getTargetId())));
     }
 
     private String httpGet(String urlStr) throws Exception {

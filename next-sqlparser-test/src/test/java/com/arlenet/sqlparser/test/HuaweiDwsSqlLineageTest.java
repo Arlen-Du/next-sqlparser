@@ -318,6 +318,16 @@ public class HuaweiDwsSqlLineageTest {
                 usingRes.getColumnLineages().get(0).getSourceColumns().stream()
                         .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
 
+        Environment usingMetaEnv = Environment.builder()
+                .databaseType(DatabaseType.HuaweiDWS)
+                .metadataProvider((c, d, t) -> Arrays.asList("id", "k", "x"))
+                .build();
+        SqlLineageResult usingWithMetadata = getParser().parseLineage(
+                "SELECT id FROM ods.a a JOIN ods.b b USING (id) JOIN ods.c c ON c.k = a.k", usingMetaEnv);
+        assertEquals(new HashSet<>(Arrays.asList("ods.a.id", "ods.b.id")),
+                usingWithMetadata.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
         // 9. 命名 WINDOW w AS (PARTITION BY ... ORDER BY ...) 窗口字段血缘不丢失
         SqlLineageResult winRes = getParser().parseLineage(
                 "SELECT SUM(amt) OVER w AS s FROM ods.o WINDOW w AS (PARTITION BY uid ORDER BY dt)");
