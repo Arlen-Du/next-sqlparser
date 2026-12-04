@@ -1,0 +1,135 @@
+package com.arlenet.sqlparser.web;
+
+import com.arlenet.sqlparser.web.dto.GraphData;
+import com.arlenet.sqlparser.web.dto.ParseRequest;
+import com.arlenet.sqlparser.web.dto.ParseResponse;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * next-sqlparser-web HTTP API 与图谱构建单元测试
+ */
+public class LineageWebServerTest {
+
+    private static HttpServer server;
+    private static String baseUrl;
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    @BeforeAll
+    static void startServer() throws Exception {
+        server = SqlParserWebApplication.start(0);
+        baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    @AfterAll
+    static void stopServer() {
+        if (server != null) {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testGetEnginesAndStaticAssets() throws Exception {
+        String json = httpGet(baseUrl + "/api/engines");
+        List<Map<String, Object>> engines = MAPPER.readValue(json, List.class);
+        assertEquals(5, engines.size());
+        List<String> ids = engines.stream().map(e -> String.valueOf(e.get("id"))).collect(Collectors.toList());
+        assertTrue(ids.containsAll(Arrays.asList("Spark", "Presto", "StarRocks", "Hive", "HuaweiDWS")));
+
+        String html = httpGet(baseUrl + "/");
+        assertTrue(html.contains("Next-SqlParser"));
+        assertTrue(html.contains("exportPngBtn"));
+        assertTrue(html.contains("exportJsonBtn"));
+    }
+
+    @Test
+    public void testParseHuaweiDwsMultiStatementGraph() throws Exception {
+        ParseRequest req = new ParseRequest();
+        req.setEngine("HuaweiDWS");
+        req.setSql("SET CURRENT_SCHEMA = ads;\n" +
+                "CREATE INCREMENTAL MATERIALIZED VIEW mv_orders AS\n" +
+                "SELECT user_id, SUM(amount) AS total_amt FROM ods.orders GROUP BY user_id;\n" +
+                "INSERT INTO rpt_user SELECT user_id, total_amt FROM mv_orders WHERE total_amt > 100;");
+
+        String respJson = httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(req));
+        ParseResponse resp = MAPPER.readValue(respJson, ParseResponse.class);
+
+        assertTrue(resp.isSuccess());
+        assertEquals("HuaweiDWS", resp.getEngine());
+        assertEquals(3, resp.getStatements().size());
+
+        GraphData graph = resp.getMergedGraph();
+        assertNotNull(graph);
+        assertTrue(graph.getNodes().size() >= 3);
+        assertFalse(graph.getColumnEdges().isEmpty());
+        assertTrue(graph.getColumnEdges().stream()
+                .anyMatch(e -> "ods.orders.amount".equals(e.getSourceId())
+                        && "ads.rpt_user.total_amt".equals(e.getTargetId())));
+    }
+
+    @Test
+    public void testParseWithMetadataAndSyntaxError() throws Exception {
+        ParseRequest req = new ParseRequest();
+        req.setEngine("HuaweiDWS");
+        req.setDefaultDatabase("ods");
+        req.setMetadata(Collections.singletonMap("ods.users", Arrays.asList("id", "name")));
+        req.setSql("INSERT INTO dws.users_bak SELECT * FROM users");
+
+        ParseResponse resp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(req)), ParseResponse.class);
+        assertTrue(resp.isSuccess());
+        assertEquals(2, resp.getMergedGraph().getColumnEdges().size());
+
+        ParseRequest badReq = new ParseRequest();
+        badReq.setEngine("HuaweiDWS");
+        badReq.setSql("SELECT * FORM ods.users");
+        ParseResponse badResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(badReq)), ParseResponse.class);
+        assertFalse(badResp.isSuccess());
+        assertNotNull(badResp.getErrorMessage());
+    }
+
+    private String httpGet(String urlStr) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod("GET");
+        assertEquals(200, conn.getResponseCode());
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+            return br.lines().collect(Collectors.joining("\n"));
+        }
+    }
+
+    private String httpPost(String urlStr, String body) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(200, conn.getResponseCode());
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+            return br.lines().collect(Collectors.joining("\n"));
+        }
+    }
+}

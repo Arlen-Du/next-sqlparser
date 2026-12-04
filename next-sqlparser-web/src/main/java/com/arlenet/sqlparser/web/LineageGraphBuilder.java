@@ -1,0 +1,270 @@
+package com.arlenet.sqlparser.web;
+
+import com.arlenet.sqlparser.data.ColumnInfo;
+import com.arlenet.sqlparser.data.ColumnLineage;
+import com.arlenet.sqlparser.data.ConditionColumn;
+import com.arlenet.sqlparser.data.SqlLineageResult;
+import com.arlenet.sqlparser.data.TableInfo;
+import com.arlenet.sqlparser.enums.OperatorType;
+import com.arlenet.sqlparser.web.dto.GraphData;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 将一个或多个 SqlLineageResult 转换为分层血缘拓扑图（GraphData）
+ */
+public final class LineageGraphBuilder {
+
+    private LineageGraphBuilder() {
+    }
+
+    public static GraphData build(SqlLineageResult result) {
+        if (result == null) {
+            return GraphData.builder().build();
+        }
+        return buildMerged(Collections.singletonList(result));
+    }
+
+    public static GraphData buildMerged(List<SqlLineageResult> results) {
+        Map<String, NodeAccumulator> nodeMap = new LinkedHashMap<>();
+        Map<String, GraphData.TableEdge> tableEdgeMap = new LinkedHashMap<>();
+        Map<String, GraphData.ColumnEdge> colEdgeMap = new LinkedHashMap<>();
+
+        Set<String> everSource = new LinkedHashSet<>();
+        Set<String> everTarget = new LinkedHashSet<>();
+        Set<String> everView = new LinkedHashSet<>();
+
+        for (SqlLineageResult res : results) {
+            if (res == null) {
+                continue;
+            }
+            String opName = res.getOperatorType() != null ? res.getOperatorType().name() : OperatorType.SELECT.name();
+
+            // 1. 注册表节点
+            if (res.getTables() != null) {
+                for (TableInfo t : res.getTables()) {
+                    NodeAccumulator acc = getOrCreateNode(nodeMap, t);
+                    if (t.getOperatorType() != null) {
+                        acc.operatorTypes.add(t.getOperatorType().name());
+                        if (t.getOperatorType() == OperatorType.SELECT) {
+                            everSource.add(acc.id);
+                        } else {
+                            everTarget.add(acc.id);
+                            if (t.getOperatorType() == OperatorType.CREATE_VIEW) {
+                                everView.add(acc.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 表级血缘边
+            if (res.getTableLineage() != null) {
+                TableInfo targetTable = res.getTableLineage().getTargetTable();
+                String targetId;
+                if (targetTable != null) {
+                    NodeAccumulator targetAcc = getOrCreateNode(nodeMap, targetTable);
+                    targetId = targetAcc.id;
+                    everTarget.add(targetId);
+                    if (targetTable.getOperatorType() == OperatorType.CREATE_VIEW) {
+                        everView.add(targetId);
+                    }
+                } else if (res.getColumnLineages() != null && !res.getColumnLineages().isEmpty()) {
+                    // 纯 SELECT 查询，目标表为虚拟 RESULT
+                    TableInfo resultTable = new TableInfo(null, null, "RESULT", OperatorType.SELECT);
+                    NodeAccumulator targetAcc = getOrCreateNode(nodeMap, resultTable);
+                    targetId = targetAcc.id;
+                    everTarget.add(targetId);
+                } else {
+                    targetId = null;
+                }
+
+                if (targetId != null && res.getTableLineage().getSourceTables() != null) {
+                    for (TableInfo src : res.getTableLineage().getSourceTables()) {
+                        NodeAccumulator srcAcc = getOrCreateNode(nodeMap, src);
+                        everSource.add(srcAcc.id);
+                        if (!srcAcc.id.equals(targetId)) {
+                            String edgeKey = srcAcc.id + "->" + targetId;
+                            tableEdgeMap.putIfAbsent(edgeKey, GraphData.TableEdge.builder()
+                                    .source(srcAcc.id)
+                                    .target(targetId)
+                                    .operatorType(opName)
+                                    .build());
+                        }
+                    }
+                }
+            }
+
+            // 3. 字段级血缘节点与边
+            if (res.getColumnLineages() != null) {
+                for (ColumnLineage cl : res.getColumnLineages()) {
+                    if (cl.getTargetColumn() == null) {
+                        continue;
+                    }
+                    ColumnInfo tgtCol = cl.getTargetColumn();
+                    TableInfo tgtTable = tgtCol.getTableInfo() != null
+                            ? tgtCol.getTableInfo()
+                            : new TableInfo(null, null, "RESULT", OperatorType.SELECT);
+                    NodeAccumulator tgtAcc = getOrCreateNode(nodeMap, tgtTable);
+                    String tgtColName = safeColName(tgtCol.getColumnName());
+                    tgtAcc.ensureColumn(tgtColName);
+                    everTarget.add(tgtAcc.id);
+
+                    if (cl.getSourceColumns() != null) {
+                        for (ColumnInfo srcCol : cl.getSourceColumns()) {
+                            if (srcCol == null || srcCol.getTableInfo() == null) {
+                                continue;
+                            }
+                            NodeAccumulator srcAcc = getOrCreateNode(nodeMap, srcCol.getTableInfo());
+                            String srcColName = safeColName(srcCol.getColumnName());
+                            srcAcc.ensureColumn(srcColName);
+                            everSource.add(srcAcc.id);
+
+                            String srcColId = srcAcc.id + "." + srcColName;
+                            String tgtColId = tgtAcc.id + "." + tgtColName;
+                            String edgeKey = srcColId + "->" + tgtColId;
+                            colEdgeMap.putIfAbsent(edgeKey, GraphData.ColumnEdge.builder()
+                                    .sourceTable(srcAcc.id)
+                                    .sourceColumn(srcColName)
+                                    .sourceId(srcColId)
+                                    .targetTable(tgtAcc.id)
+                                    .targetColumn(tgtColName)
+                                    .targetId(tgtColId)
+                                    .expression(cl.getExpression())
+                                    .build());
+
+                            if (!srcAcc.id.equals(tgtAcc.id)) {
+                                String tEdgeKey = srcAcc.id + "->" + tgtAcc.id;
+                                tableEdgeMap.putIfAbsent(tEdgeKey, GraphData.TableEdge.builder()
+                                        .source(srcAcc.id)
+                                        .target(tgtAcc.id)
+                                        .operatorType(opName)
+                                        .build());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. 关联/过滤条件字段标注到对应表节点
+            if (res.getConditionColumns() != null) {
+                for (ConditionColumn cc : res.getConditionColumns()) {
+                    String condType = cc.getConditionType() != null ? cc.getConditionType().name() : "CONDITION";
+                    if (cc.getColumns() != null) {
+                        for (ColumnInfo col : cc.getColumns()) {
+                            if (col == null || col.getTableInfo() == null) {
+                                continue;
+                            }
+                            NodeAccumulator acc = getOrCreateNode(nodeMap, col.getTableInfo());
+                            String colName = safeColName(col.getColumnName());
+                            acc.ensureColumn(colName).getConditionTypes().add(condType);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. 计算拓扑层级（左 -> 右）
+        Map<String, Integer> levels = computeLevels(nodeMap.keySet(), tableEdgeMap.values());
+
+        List<GraphData.TableNode> nodes = new ArrayList<>(nodeMap.size());
+        for (NodeAccumulator acc : nodeMap.values()) {
+            String role;
+            if ("RESULT".equals(acc.id)) {
+                role = "RESULT";
+            } else if (everView.contains(acc.id)) {
+                role = "VIEW";
+            } else if (everSource.contains(acc.id) && everTarget.contains(acc.id)) {
+                role = "INTERMEDIATE";
+            } else if (everTarget.contains(acc.id)) {
+                role = "TARGET";
+            } else {
+                role = "SOURCE";
+            }
+
+            nodes.add(GraphData.TableNode.builder()
+                    .id(acc.id)
+                    .label(acc.id)
+                    .catalog(acc.catalog)
+                    .database(acc.database)
+                    .table(acc.table)
+                    .role(role)
+                    .level(levels.getOrDefault(acc.id, 0))
+                    .operatorTypes(acc.operatorTypes)
+                    .columns(new ArrayList<>(acc.columns.values()))
+                    .build());
+        }
+
+        return GraphData.builder()
+                .nodes(nodes)
+                .tableEdges(new ArrayList<>(tableEdgeMap.values()))
+                .columnEdges(new ArrayList<>(colEdgeMap.values()))
+                .build();
+    }
+
+    private static Map<String, Integer> computeLevels(
+            Set<String> nodeIds, Iterable<GraphData.TableEdge> edges) {
+        Map<String, Integer> levelMap = new LinkedHashMap<>();
+        for (String id : nodeIds) {
+            levelMap.put(id, 0);
+        }
+        int maxIterations = Math.max(1, nodeIds.size());
+        for (int iter = 0; iter < maxIterations; iter++) {
+            boolean changed = false;
+            for (GraphData.TableEdge edge : edges) {
+                if (edge.getSource().equals(edge.getTarget())) {
+                    continue;
+                }
+                int srcLevel = levelMap.getOrDefault(edge.getSource(), 0);
+                int tgtLevel = levelMap.getOrDefault(edge.getTarget(), 0);
+                if (tgtLevel <= srcLevel) {
+                    levelMap.put(edge.getTarget(), srcLevel + 1);
+                    changed = true;
+                }
+            }
+            if (!changed) {
+                break;
+            }
+        }
+        return levelMap;
+    }
+
+    private static NodeAccumulator getOrCreateNode(Map<String, NodeAccumulator> map, TableInfo tableInfo) {
+        String id = tableInfo.getFullTableName();
+        return map.computeIfAbsent(id, k -> new NodeAccumulator(
+                id, tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable()));
+    }
+
+    private static String safeColName(String name) {
+        return (name == null || name.trim().isEmpty()) ? "*" : name.trim();
+    }
+
+    private static final class NodeAccumulator {
+        final String id;
+        final String catalog;
+        final String database;
+        final String table;
+        final Set<String> operatorTypes = new LinkedHashSet<>();
+        final Map<String, GraphData.ColumnNode> columns = new LinkedHashMap<>();
+
+        NodeAccumulator(String id, String catalog, String database, String table) {
+            this.id = id;
+            this.catalog = catalog;
+            this.database = database;
+            this.table = table;
+        }
+
+        GraphData.ColumnNode ensureColumn(String colName) {
+            return columns.computeIfAbsent(colName, name -> GraphData.ColumnNode.builder()
+                    .id(id + "." + name)
+                    .name(name)
+                    .build());
+        }
+    }
+}

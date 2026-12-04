@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Next-SqlParser · SQL 血缘解析工具</title>
+    <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<div class="app-shell">
+    <!-- 顶部工具栏 -->
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-icon">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="5" cy="6" r="2.5"></circle>
+                    <circle cx="5" cy="18" r="2.5"></circle>
+                    <circle cx="19" cy="12" r="2.5"></circle>
+                    <path d="M7.5 6.8C12 8 12 11 16.5 11.7"></path>
+                    <path d="M7.5 17.2C12 16 12 13 16.5 12.3"></path>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-title">Next-SqlParser</div>
+                <div class="brand-sub">多引擎 SQL 血缘可视化分析工具</div>
+            </div>
+        </div>
+
+        <div class="topbar-controls">
+            <label class="control-group">
+                <span class="control-label">SQL 引擎</span>
+                <select id="engineSelect" class="select-input"></select>
+            </label>
+
+            <label class="control-group">
+                <span class="control-label">示例 SQL</span>
+                <select id="sampleSelect" class="select-input sample-select"></select>
+            </label>
+
+            <button id="envToggleBtn" class="btn btn-secondary" title="配置默认 Catalog / Database 及表元数据">
+                环境配置
+            </button>
+
+            <button id="parseBtn" class="btn btn-primary" title="解析 SQL 血缘 (Ctrl/Cmd + Enter)">
+                解析血缘
+            </button>
+
+            <div class="divider-v"></div>
+
+            <button id="exportPngBtn" class="btn btn-outline" disabled title="导出当前血缘图为高清 PNG 图片">
+                导出 PNG
+            </button>
+            <button id="exportSvgBtn" class="btn btn-outline" disabled title="导出当前血缘图为矢量 SVG">
+                导出 SVG
+            </button>
+            <button id="exportJsonBtn" class="btn btn-outline" disabled title="导出完整解析结果为 JSON 文件">
+                导出 JSON
+            </button>
+        </div>
+    </header>
+
+    <!-- 可选环境配置折叠面板 -->
+    <section id="envPanel" class="env-panel hidden">
+        <div class="env-grid">
+            <label class="env-field">
+                <span>默认 Catalog</span>
+                <input id="defaultCatalogInput" type="text" placeholder="例如：hive（可选）" />
+            </label>
+            <label class="env-field">
+                <span>默认 Database / Schema</span>
+                <input id="defaultDatabaseInput" type="text" placeholder="例如：ods / public（可选）" />
+            </label>
+            <label class="env-field env-field-wide">
+                <span>表元数据 JSON（用于精确展开 SELECT *，可选）</span>
+                <input id="metadataInput" type="text"
+                       placeholder='例如：{"ods.users": ["id", "username", "email"], "orders": ["id", "user_id", "amount"]}' />
+            </label>
+        </div>
+    </section>
+
+    <!-- 主工作区 -->
+    <main class="workspace">
+        <!-- 左侧 SQL 输入区 -->
+        <section class="editor-pane">
+            <div class="pane-header">
+                <div class="pane-title">SQL 脚本编辑器</div>
+                <div class="pane-actions">
+                    <span class="shortcut-hint">Ctrl/⌘ + Enter 解析</span>
+                    <button id="clearSqlBtn" class="btn-text">清空</button>
+                </div>
+            </div>
+
+            <div class="editor-wrapper">
+                <div id="lineNumbers" class="line-numbers">1</div>
+                <textarea id="sqlEditor" class="sql-editor" spellcheck="false"
+                          placeholder="请输入单条 SQL 或分号 (;) 分隔的多语句 SQL 脚本..."></textarea>
+            </div>
+
+            <!-- 解析错误提示 -->
+            <div id="errorBanner" class="error-banner hidden">
+                <div class="error-title">SQL 解析失败</div>
+                <div id="errorDetail" class="error-detail"></div>
+            </div>
+
+            <!-- 多语句切换栏 -->
+            <div id="stmtBar" class="stmt-bar hidden">
+                <div class="stmt-bar-label">语句视图：</div>
+                <div id="stmtTabs" class="stmt-tabs"></div>
+            </div>
+        </section>
+
+        <!-- 右侧可视化与明细展示区 -->
+        <section class="result-pane">
+            <div class="result-header">
+                <div class="view-tabs" id="viewTabs">
+                    <button class="view-tab active" data-tab="graph">血缘图</button>
+                    <button class="view-tab" data-tab="columns">字段血缘明细</button>
+                    <button class="view-tab" data-tab="conditions">关联与过滤条件</button>
+                    <button class="view-tab" data-tab="tables">物理表清单</button>
+                    <button class="view-tab" data-tab="json">JSON</button>
+                </div>
+                <div id="statsBadge" class="stats-badge">就绪</div>
+            </div>
+
+            <!-- Tab 1: 血缘图 -->
+            <div id="tab-graph" class="tab-content active">
+                <div class="graph-toolbar">
+                    <div class="segmented" id="graphModeToggle">
+                        <button class="seg-btn active" data-mode="column">字段级血缘</button>
+                        <button class="seg-btn" data-mode="table">表级血缘</button>
+                    </div>
+
+                    <div class="graph-legend">
+                        <span class="legend-item"><i class="dot dot-source"></i>来源表</span>
+                        <span class="legend-item"><i class="dot dot-intermediate"></i>中间表</span>
+                        <span class="legend-item"><i class="dot dot-view"></i>视图/物化视图</span>
+                        <span class="legend-item"><i class="dot dot-target"></i>目标表</span>
+                    </div>
+
+                    <div class="zoom-controls">
+                        <button id="zoomOutBtn" class="btn-icon" title="缩小">−</button>
+                        <span id="zoomLabel" class="zoom-label">100%</span>
+                        <button id="zoomInBtn" class="btn-icon" title="放大">+</button>
+                        <button id="fitViewBtn" class="btn-small" title="自适应画布">适应画布</button>
+                        <button id="resetLayoutBtn" class="btn-small" title="重置节点布局">重置布局</button>
+                    </div>
+                </div>
+
+                <div id="graphContainer" class="graph-container">
+                    <div id="emptyState" class="empty-state">
+                        <div class="empty-title">输入 SQL 并点击「解析血缘」</div>
+                        <div class="empty-desc">支持 Spark、Presto、StarRocks、Hive、Huawei DWS 的表级与字段级血缘图谱展示</div>
+                    </div>
+                    <svg id="lineageSvg" class="lineage-svg hidden" xmlns="http://www.w3.org/2000/svg"></svg>
+
+                    <!-- 底部浮层：选中节点/字段的转换表达式详情 -->
+                    <div id="inspectorBar" class="inspector-bar hidden">
+                        <div id="inspectorTitle" class="inspector-title"></div>
+                        <div id="inspectorBody" class="inspector-body"></div>
+                        <button id="clearSelectionBtn" class="btn-text">清除高亮</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tab 2: 字段血缘明细 -->
+            <div id="tab-columns" class="tab-content">
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                        <tr>
+                            <th style="width: 60px">#</th>
+                            <th>目标字段</th>
+                            <th>上游物理表字段</th>
+                            <th>转换表达式</th>
+                        </tr>
+                        </thead>
+                        <tbody id="columnsTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tab 3: 关联与过滤条件 -->
+            <div id="tab-conditions" class="tab-content">
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                        <tr>
+                            <th style="width: 120px">条件类型</th>
+                            <th>条件表达式</th>
+                            <th>涉及物理表字段</th>
+                        </tr>
+                        </thead>
+                        <tbody id="conditionsTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tab 4: 物理表清单 -->
+            <div id="tab-tables" class="tab-content">
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                        <tr>
+                            <th style="width: 60px">#</th>
+                            <th>完整表名</th>
+                            <th>Catalog</th>
+                            <th>Database / Schema</th>
+                            <th>表名</th>
+                            <th>别名</th>
+                            <th>操作类型</th>
+                        </tr>
+                        </thead>
+                        <tbody id="tablesTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tab 5: JSON 视图 -->
+            <div id="tab-json" class="tab-content">
+                <div class="json-toolbar">
+                    <span class="json-hint">完整解析结果 JSON</span>
+                    <div>
+                        <button id="copyJsonBtn" class="btn-small">复制 JSON</button>
+                        <button id="downloadJsonBtn2" class="btn-small">下载 JSON</button>
+                    </div>
+                </div>
+                <pre id="jsonPreview" class="json-preview"></pre>
+            </div>
+        </section>
+    </main>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>

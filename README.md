@@ -35,6 +35,7 @@ next-sqlparser/
 │   ├── sqlparser-starrocks/     # StarRocks SQL 解析器（基于 StarRocks 官方 ANTLR4 语法）
 │   ├── sqlparser-hive/          # Hive SQL 解析器（基于 ANTLR4 Hive v3 语法）
 │   └── sqlparser-huaweidws/     # Huawei DWS SQL 解析器（基于 ANTLR4 PostgreSQL/openGauss 语法）
+├── next-sqlparser-web/          # 图形化 SQL 血缘可视化解析工具（内嵌 Web UI + HTTP API）
 ├── next-sqlparser-test/         # JUnit 5 单元测试与示例工程
 └── pom.xml                      # 聚合根 POM 文件
 ```
@@ -50,8 +51,13 @@ next-sqlparser/
 
 ```bash
 # 构建并运行全部单元测试
-mvn clean test
+mvn clean package
+
+# 启动图形化 SQL 血缘解析工具（默认端口 8080，支持 --port=xxxx）
+java -jar next-sqlparser-web/target/next-sqlparser-web-1.0-SNAPSHOT-shaded.jar --port=8080
 ```
+
+启动后浏览器访问 `http://localhost:8080`，支持选择 SQL 引擎、输入单条/多语句 SQL 脚本、交互式查看表级/字段级血缘图谱，并支持一键导出 **PNG / SVG / JSON**。
 
 ### 使用示例
 
