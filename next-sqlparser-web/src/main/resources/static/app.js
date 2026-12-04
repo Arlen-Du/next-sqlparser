@@ -46,6 +46,7 @@
         stmtTabs: document.getElementById("stmtTabs"),
         viewTabs: document.getElementById("viewTabs"),
         statsBadge: document.getElementById("statsBadge"),
+        appVersion: document.getElementById("appVersion"),
         graphModeToggle: document.getElementById("graphModeToggle"),
         zoomOutBtn: document.getElementById("zoomOutBtn"),
         zoomInBtn: document.getElementById("zoomInBtn"),
@@ -73,7 +74,20 @@
     async function init() {
         bindEvents();
         updateLineNumbers();
+        loadAppInfo();
         await loadEngines();
+    }
+
+    async function loadAppInfo() {
+        try {
+            const resp = await fetch("/api/info");
+            if (!resp.ok) return;
+            const info = await resp.json();
+            if (info && info.version && el.appVersion) {
+                el.appVersion.textContent = "v" + info.version;
+            }
+        } catch (_) {
+        }
     }
 
     async function loadEngines() {

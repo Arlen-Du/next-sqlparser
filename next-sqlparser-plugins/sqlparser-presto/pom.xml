@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.arlenet</groupId>
         <artifactId>next-sqlparser-plugins</artifactId>
-        <version>1.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>sqlparser-presto</artifactId>

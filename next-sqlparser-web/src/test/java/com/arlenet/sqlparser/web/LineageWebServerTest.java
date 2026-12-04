@@ -63,6 +63,11 @@ public class LineageWebServerTest {
         assertTrue(html.contains("Next-SqlParser"));
         assertTrue(html.contains("exportPngBtn"));
         assertTrue(html.contains("exportJsonBtn"));
+
+        Map<String, Object> info = MAPPER.readValue(httpGet(baseUrl + "/api/info"), Map.class);
+        assertEquals("next-sqlparser", info.get("name"));
+        assertNotNull(info.get("version"));
+        assertFalse(String.valueOf(info.get("version")).trim().isEmpty());
     }
 
     @Test

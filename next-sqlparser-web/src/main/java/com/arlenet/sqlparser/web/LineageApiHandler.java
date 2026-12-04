@@ -56,6 +56,14 @@ public class LineageApiHandler implements HttpHandler {
             return;
         }
 
+        if ("/api/info".equals(path) && "GET".equalsIgnoreCase(method)) {
+            Map<String, Object> info = new LinkedHashMap<>();
+            info.put("name", "next-sqlparser");
+            info.put("version", SqlParserWebApplication.getVersion());
+            writeJson(exchange, 200, info);
+            return;
+        }
+
         if ("/api/engines".equals(path) && "GET".equalsIgnoreCase(method)) {
             writeJson(exchange, 200, listEngines());
             return;

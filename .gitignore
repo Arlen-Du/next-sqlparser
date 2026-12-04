@@ -26,3 +26,4 @@ replay_pid*
 /*/target/
 /next-sqlparser-plugins/*/target/
 /.agents/
+.flattened-pom.xml

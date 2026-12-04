@@ -35,6 +35,8 @@ next-sqlparser/
 │   ├── sqlparser-starrocks/     # StarRocks SQL 解析器（基于 StarRocks 官方 ANTLR4 语法）
 │   ├── sqlparser-hive/          # Hive SQL 解析器（基于 ANTLR4 Hive v3 语法）
 │   └── sqlparser-huaweidws/     # Huawei DWS SQL 解析器（基于 ANTLR4 PostgreSQL/openGauss 语法）
+├── next-sqlparser-all/          # 一键全量聚合包（API + 全部方言插件）
+├── next-sqlparser-bom/          # Maven BOM（统一管理各模块依赖版本）
 ├── next-sqlparser-web/          # 图形化 SQL 血缘可视化解析工具（内嵌 Web UI + HTTP API）
 ├── next-sqlparser-test/         # JUnit 5 单元测试与示例工程
 └── pom.xml                      # 聚合根 POM 文件
@@ -50,11 +52,48 @@ next-sqlparser/
 ### 构建与测试
 
 ```bash
-# 构建并运行全部单元测试
+# 构建并运行全部单元测试（默认开发版本 1.0.0-SNAPSHOT）
 mvn clean package
 
+# 指定正式版本号构建发版包（基于 ${revision} + flatten-maven-plugin）
+mvn clean package -Drevision=1.0.0
+
 # 启动图形化 SQL 血缘解析工具（默认端口 8080，支持 --port=xxxx）
-java -jar next-sqlparser-web/target/next-sqlparser-web-1.0-SNAPSHOT-shaded.jar --port=8080
+java -jar next-sqlparser-web/target/next-sqlparser-web-1.0.0-SNAPSHOT-shaded.jar --port=8080
+```
+
+### Maven 引入方式
+
+```xml
+<!-- 方式一：一键引入全部引擎 -->
+<dependency>
+    <groupId>com.arlenet</groupId>
+    <artifactId>next-sqlparser-all</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+</dependency>
+
+<!-- 方式二：通过 BOM 按需引入指定引擎 -->
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>next-sqlparser-bom</artifactId>
+            <version>1.0.0-SNAPSHOT</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
+<dependencies>
+    <dependency>
+        <groupId>com.arlenet</groupId>
+        <artifactId>next-sqlparser-api</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>com.arlenet</groupId>
+        <artifactId>sqlparser-huaweidws</artifactId>
+    </dependency>
+</dependencies>
 ```
 
 启动后浏览器访问 `http://localhost:8080`，支持选择 SQL 引擎、输入单条/多语句 SQL 脚本、交互式查看表级/字段级血缘图谱，并支持一键导出 **PNG / SVG / JSON**。

@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Properties;
 import java.util.concurrent.Executors;
 
 /**
@@ -20,13 +21,34 @@ import java.util.concurrent.Executors;
 public class SqlParserWebApplication {
 
     public static final int DEFAULT_PORT = 8080;
+    private static final String APP_VERSION = loadVersion();
+
+    public static String getVersion() {
+        return APP_VERSION;
+    }
+
+    private static String loadVersion() {
+        try (InputStream is = SqlParserWebApplication.class.getResourceAsStream("/app-version.properties")) {
+            if (is != null) {
+                Properties props = new Properties();
+                props.load(is);
+                String v = props.getProperty("version");
+                if (v != null && !v.trim().isEmpty() && !v.contains("${")) {
+                    return v.trim();
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        String pkgVer = SqlParserWebApplication.class.getPackage().getImplementationVersion();
+        return (pkgVer != null && !pkgVer.trim().isEmpty()) ? pkgVer.trim() : "dev";
+    }
 
     public static void main(String[] args) throws IOException {
         int port = resolvePort(args);
         HttpServer server = start(port);
         int boundPort = server.getAddress().getPort();
         System.out.println("============================================================");
-        System.out.println("  Next-SqlParser Lineage Studio started!");
+        System.out.println("  Next-SqlParser Lineage Studio v" + APP_VERSION + " started!");
         System.out.println("  URL: http://localhost:" + boundPort);
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println("============================================================");

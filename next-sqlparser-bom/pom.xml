@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.arlenet</groupId>
+        <artifactId>next-sqlparser</artifactId>
+        <version>${revision}</version>
+    </parent>
+
+    <artifactId>next-sqlparser-bom</artifactId>
+    <name>next-sqlparser-bom</name>
+    <packaging>pom</packaging>
+    <description>Bill of Materials for next-sqlparser</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>next-sqlparser-api</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>next-sqlparser-all</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>sqlparser-spark</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>sqlparser-presto</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>sqlparser-starrocks</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>sqlparser-hive</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.arlenet</groupId>
+                <artifactId>sqlparser-huaweidws</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

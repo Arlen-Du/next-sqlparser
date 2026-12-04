@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.arlenet</groupId>
+        <artifactId>next-sqlparser</artifactId>
+        <version>${revision}</version>
+    </parent>
+
+    <artifactId>next-sqlparser-all</artifactId>
+    <name>next-sqlparser-all</name>
+    <packaging>jar</packaging>
+    <description>聚合模块：一键引入核心 API 及全部数据库方言解析器</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>next-sqlparser-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>sqlparser-spark</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>sqlparser-presto</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>sqlparser-starrocks</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>sqlparser-hive</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.arlenet</groupId>
+            <artifactId>sqlparser-huaweidws</artifactId>
+        </dependency>
+    </dependencies>
+</project>
