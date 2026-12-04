@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -90,7 +91,7 @@ public final class LineageGraphBuilder {
                         NodeAccumulator srcAcc = getOrCreateNode(nodeMap, src);
                         everSource.add(srcAcc.id);
                         if (!srcAcc.id.equals(targetId)) {
-                            String edgeKey = srcAcc.id + "->" + targetId;
+                            String edgeKey = (srcAcc.id + "->" + targetId).toLowerCase(Locale.ROOT);
                             tableEdgeMap.putIfAbsent(edgeKey, GraphData.TableEdge.builder()
                                     .source(srcAcc.id)
                                     .target(targetId)
@@ -123,24 +124,25 @@ public final class LineageGraphBuilder {
                             }
                             NodeAccumulator srcAcc = getOrCreateNode(nodeMap, srcCol.getTableInfo());
                             String srcColName = safeColName(srcCol.getColumnName());
-                            srcAcc.ensureColumn(srcColName);
+                            GraphData.ColumnNode srcColNode = srcAcc.ensureColumn(srcColName);
+                            GraphData.ColumnNode tgtColNode = tgtAcc.ensureColumn(tgtColName);
                             everSource.add(srcAcc.id);
 
-                            String srcColId = srcAcc.id + "." + srcColName;
-                            String tgtColId = tgtAcc.id + "." + tgtColName;
-                            String edgeKey = srcColId + "->" + tgtColId;
+                            String srcColId = srcColNode.getId();
+                            String tgtColId = tgtColNode.getId();
+                            String edgeKey = (srcColId + "->" + tgtColId).toLowerCase(Locale.ROOT);
                             colEdgeMap.putIfAbsent(edgeKey, GraphData.ColumnEdge.builder()
                                     .sourceTable(srcAcc.id)
-                                    .sourceColumn(srcColName)
+                                    .sourceColumn(srcColNode.getName())
                                     .sourceId(srcColId)
                                     .targetTable(tgtAcc.id)
-                                    .targetColumn(tgtColName)
+                                    .targetColumn(tgtColNode.getName())
                                     .targetId(tgtColId)
                                     .expression(cl.getExpression())
                                     .build());
 
                             if (!srcAcc.id.equals(tgtAcc.id)) {
-                                String tEdgeKey = srcAcc.id + "->" + tgtAcc.id;
+                                String tEdgeKey = (srcAcc.id + "->" + tgtAcc.id).toLowerCase(Locale.ROOT);
                                 tableEdgeMap.putIfAbsent(tEdgeKey, GraphData.TableEdge.builder()
                                         .source(srcAcc.id)
                                         .target(tgtAcc.id)
@@ -171,7 +173,11 @@ public final class LineageGraphBuilder {
         }
 
         // 5. 计算拓扑层级（左 -> 右）
-        Map<String, Integer> levels = computeLevels(nodeMap.keySet(), tableEdgeMap.values());
+        Set<String> canonicalIds = new LinkedHashSet<>();
+        for (NodeAccumulator acc : nodeMap.values()) {
+            canonicalIds.add(acc.id);
+        }
+        Map<String, Integer> levels = computeLevels(canonicalIds, tableEdgeMap.values());
 
         List<GraphData.TableNode> nodes = new ArrayList<>(nodeMap.size());
         for (NodeAccumulator acc : nodeMap.values()) {
@@ -237,7 +243,8 @@ public final class LineageGraphBuilder {
 
     private static NodeAccumulator getOrCreateNode(Map<String, NodeAccumulator> map, TableInfo tableInfo) {
         String id = tableInfo.getFullTableName();
-        return map.computeIfAbsent(id, k -> new NodeAccumulator(
+        String key = id.toLowerCase(Locale.ROOT);
+        return map.computeIfAbsent(key, k -> new NodeAccumulator(
                 id, tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable()));
     }
 
@@ -261,9 +268,10 @@ public final class LineageGraphBuilder {
         }
 
         GraphData.ColumnNode ensureColumn(String colName) {
-            return columns.computeIfAbsent(colName, name -> GraphData.ColumnNode.builder()
-                    .id(id + "." + name)
-                    .name(name)
+            String key = colName.toLowerCase(Locale.ROOT);
+            return columns.computeIfAbsent(key, k -> GraphData.ColumnNode.builder()
+                    .id(id + "." + colName)
+                    .name(colName)
                     .build());
         }
     }

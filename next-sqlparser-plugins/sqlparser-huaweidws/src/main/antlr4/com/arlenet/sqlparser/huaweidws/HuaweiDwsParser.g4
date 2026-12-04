@@ -322,6 +322,7 @@ valueExpression
     | valueExpression LBRACKET expression (COLON expression)? RBRACKET                                       #subscriptExpr
     | base=valueExpression DOT fieldName=identifier                                                          #dereferenceExpr
     | valueExpression AT TIME ZONE valueExpression                                                           #atTimeZoneExpr
+    | valueExpression COLLATE qualifiedName                                                                  #collateExpr
     | operator=(PLUS | MINUS_OP | TILDE) valueExpression                                                     #unaryExpr
     | left=valueExpression CARET right=valueExpression                                                       #powerExpr
     | left=valueExpression operator=(ASTERISK | SLASH | PERCENT) right=valueExpression                       #multiplicativeExpr
@@ -344,7 +345,7 @@ primaryExpression
     | EXISTS LPAREN query RPAREN                                                                             #existsExpr
     | ARRAY LBRACKET expressionList? RBRACKET                                                                #arrayConstructorExpr
     | ARRAY LPAREN query RPAREN                                                                              #arraySubqueryExpr
-    | qualifiedName LPAREN (DISTINCT? expressionList? | ASTERISK)
+    | functionName LPAREN (DISTINCT? expressionList? | ASTERISK)
       (ORDER BY sortItem (COMMA sortItem)*)? RPAREN
       (FILTER LPAREN WHERE filterExpr=expression RPAREN)?
       (WITHIN GROUP LPAREN ORDER BY sortItem (COMMA sortItem)* RPAREN)?
@@ -393,7 +394,18 @@ literal
     | LOCALTIME (LPAREN NUMBER_LITERAL RPAREN)?
     | LOCALTIMESTAMP (LPAREN NUMBER_LITERAL RPAREN)?
     | SYSDATE
-    | (DATE | TIME | TIMESTAMP | TIMESTAMPTZ | INTERVAL | INT | INTEGER | BIGINT | NUMERIC | DECIMAL | VARCHAR | CHAR | BOOLEAN | BOOL | JSON | JSONB | UUID) STRING_LITERAL
+    | INTERVAL STRING_LITERAL intervalUnit? (TO intervalUnit)?
+    | (DATE | TIME | TIMESTAMP | TIMESTAMPTZ | INT | INTEGER | BIGINT | NUMERIC | DECIMAL | VARCHAR | CHAR | BOOLEAN | BOOL | JSON | JSONB | UUID) STRING_LITERAL
+    ;
+
+intervalUnit
+    : YEAR | MONTH | DAY | HOUR | MINUTE | SECOND
+    ;
+
+functionName
+    : qualifiedName
+    | LEFT
+    | RIGHT
     ;
 
 // ===================== Data Types =====================

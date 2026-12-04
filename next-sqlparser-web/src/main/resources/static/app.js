@@ -531,11 +531,13 @@
 
                 const sy = srcNode.y + (srcNode.colYMap.get(edge.sourceId) ?? HEADER_H + 13);
                 const ty = tgtNode.y + (tgtNode.colYMap.get(edge.targetId) ?? HEADER_H + 13);
+                const isSelfLoop = edge.sourceTable === edge.targetTable;
                 const sx = srcNode.x + srcNode.width;
-                const tx = tgtNode.x;
+                const tx = isSelfLoop ? (tgtNode.x + tgtNode.width) : tgtNode.x;
+                const pathD = isSelfLoop ? selfLoopBezierPath(sx, sy, ty) : bezierPath(sx, sy, tx, ty);
 
                 const path = svgEl("path", {
-                    d: bezierPath(sx, sy, tx, ty),
+                    d: pathD,
                     fill: "none",
                     stroke: "#94a3b8",
                     "stroke-width": "1.6",
@@ -807,6 +809,12 @@
     function bezierPath(x1, y1, x2, y2) {
         const dx = Math.max(50, Math.abs(x2 - x1) * 0.45);
         return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    }
+
+    function selfLoopBezierPath(x, y1, y2) {
+        const loopW = Math.max(42, Math.abs(y2 - y1) * 0.45 + 32);
+        const dy = Math.abs(y2 - y1) < 2 ? 14 : 0;
+        return `M ${x} ${y1} C ${x + loopW} ${y1 - dy}, ${x + loopW} ${y2 + dy}, ${x} ${y2}`;
     }
 
     // ===================== 链路高亮与表达式浮层 =====================

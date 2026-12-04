@@ -14,8 +14,11 @@ import org.antlr.v4.runtime.misc.Interval;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -27,6 +30,7 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
     private final CharStream inputCharStream;
     private Scope currentScope;
     private Scope rootScope;
+    private Map<String, HuaweiDwsParser.WindowSpecContext> currentNamedWindows = Collections.emptyMap();
 
     public HuaweiDwsSqlLineageAstVisitor(LineageContext context, CharStream inputCharStream) {
         this.context = context;
@@ -65,7 +69,15 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
         if (ctx.schemaPathItem() != null) {
             for (HuaweiDwsParser.SchemaPathItemContext item : ctx.schemaPathItem()) {
                 if (item.qualifiedName() != null) {
-                    applySwitchedSchemaParts(extractQualifiedName(item.qualifiedName()));
+                    List<String> parts = extractQualifiedName(item.qualifiedName());
+                    if (parts.isEmpty()) {
+                        continue;
+                    }
+                    String last = parts.get(parts.size() - 1);
+                    if ("$user".equalsIgnoreCase(last)) {
+                        continue;
+                    }
+                    applySwitchedSchemaParts(parts);
                     break;
                 } else if (item.STRING_LITERAL() != null) {
                     String schema = cleanString(item.STRING_LITERAL().getText());
@@ -108,10 +120,11 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
         if (ctx.withClause() != null) {
             registerCtes(ctx.withClause(), insertScope);
         }
+        TableInfo targetTableInfo = null;
         if (ctx.qualifiedName() != null) {
             List<String> parts = extractQualifiedName(ctx.qualifiedName());
             String alias = ctx.alias != null ? cleanIdentifier(ctx.alias.getText()) : null;
-            registerTableFromParts(parts, alias, OperatorType.INSERT);
+            targetTableInfo = registerTableFromParts(parts, alias, OperatorType.INSERT);
         }
         if (ctx.columnList() != null) {
             context.getInsertTargetColumns().addAll(extractColumnList(ctx.columnList()));
@@ -121,7 +134,57 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
         } else {
             this.rootScope = insertScope;
         }
+        // 处理 ON CONFLICT ... DO UPDATE SET / ON DUPLICATE KEY UPDATE
+        if (ctx.onConflictClause() != null || ctx.onDuplicateKeyClause() != null) {
+            Scope conflictScope = new Scope(this.rootScope);
+            if (targetTableInfo != null) {
+                String alias = ctx.alias != null ? cleanIdentifier(ctx.alias.getText()) : targetTableInfo.getTable();
+                conflictScope.addRelation(alias, new RelationSource.PhysicalTableSource(targetTableInfo, alias));
+            }
+            if (this.rootScope != null && !this.rootScope.getOutputColumns().isEmpty()) {
+                List<String> colAliases = !context.getInsertTargetColumns().isEmpty()
+                        ? context.getInsertTargetColumns()
+                        : Collections.emptyList();
+                conflictScope.addRelation("excluded", new RelationSource.SubquerySource(this.rootScope, "excluded", colAliases));
+            }
+            if (ctx.onConflictClause() != null) {
+                if (ctx.onConflictClause().updateAssignment() != null) {
+                    for (HuaweiDwsParser.UpdateAssignmentContext assign : ctx.onConflictClause().updateAssignment()) {
+                        processInsertConflictAssignment(assign, conflictScope);
+                    }
+                }
+                if (ctx.onConflictClause().expression() != null) {
+                    Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.onConflictClause().expression(), conflictScope);
+                    context.addCondition(ConditionType.WHERE, getOriginalText(ctx.onConflictClause().expression()), cols);
+                }
+            }
+            if (ctx.onDuplicateKeyClause() != null && ctx.onDuplicateKeyClause().updateAssignment() != null) {
+                for (HuaweiDwsParser.UpdateAssignmentContext assign : ctx.onDuplicateKeyClause().updateAssignment()) {
+                    processInsertConflictAssignment(assign, conflictScope);
+                }
+            }
+        }
         return null;
+    }
+
+    private void processInsertConflictAssignment(HuaweiDwsParser.UpdateAssignmentContext assign, Scope conflictScope) {
+        if (assign instanceof HuaweiDwsParser.SingleUpdateAssignmentContext) {
+            HuaweiDwsParser.SingleUpdateAssignmentContext single = (HuaweiDwsParser.SingleUpdateAssignmentContext) assign;
+            List<String> keyParts = extractQualifiedName(single.targetCol);
+            String colName = keyParts.get(keyParts.size() - 1);
+            Set<ColumnInfo> srcCols = extractColumnsFromExpression(single.expressionOrDefault(), conflictScope);
+            if (this.rootScope != null) {
+                List<String> tgtCols = context.getInsertTargetColumns();
+                List<OutputColumn> outputs = this.rootScope.getOutputColumns();
+                for (int i = 0; i < outputs.size(); i++) {
+                    String mappedName = i < tgtCols.size() ? tgtCols.get(i) : outputs.get(i).getName();
+                    if (mappedName != null && mappedName.equalsIgnoreCase(colName)) {
+                        outputs.get(i).getSourceColumns().addAll(srcCols);
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     @Override
@@ -277,6 +340,13 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
                     }
                     List<String> cols = notMatched.columnList() != null
                             ? extractColumnList(notMatched.columnList()) : Collections.emptyList();
+                    if (cols.isEmpty() && context.getMetadataProvider() != null) {
+                        List<String> metaCols = context.getMetadataProvider().getTableColumns(
+                                targetTableInfo.getCatalog(), targetTableInfo.getDatabase(), targetTableInfo.getTable());
+                        if (metaCols != null && !metaCols.isEmpty()) {
+                            cols = metaCols;
+                        }
+                    }
                     List<HuaweiDwsParser.ExpressionOrDefaultContext> exprs = notMatched.expressionOrDefault();
                     for (int i = 0; i < exprs.size(); i++) {
                         String colName = i < cols.size() ? cols.get(i) : "col_" + i;
@@ -349,17 +419,43 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
     }
 
     private void registerCtes(HuaweiDwsParser.WithClauseContext withClause, Scope targetScope) {
+        boolean isRecursive = withClause.RECURSIVE() != null;
         for (HuaweiDwsParser.CteDefinitionContext cte : withClause.cteDefinition()) {
             String cteName = cleanIdentifier(cte.name.getText());
-            Scope cteScope = analyzeQuery(cte.query(), targetScope);
-            if (cte.columnList() != null) {
-                List<String> aliases = extractColumnList(cte.columnList());
-                List<OutputColumn> outputs = cteScope.getOutputColumns();
-                for (int i = 0; i < aliases.size() && i < outputs.size(); i++) {
-                    outputs.get(i).setName(aliases.get(i));
+            List<String> aliases = cte.columnList() != null
+                    ? extractColumnList(cte.columnList()) : Collections.emptyList();
+
+            Scope cteScope;
+            if (isRecursive && cte.query() != null && cte.query().queryNoWith() != null
+                    && cte.query().queryNoWith().queryTerm() instanceof HuaweiDwsParser.SetOperationContext) {
+                HuaweiDwsParser.SetOperationContext setOp =
+                        (HuaweiDwsParser.SetOperationContext) cte.query().queryNoWith().queryTerm();
+                Scope innerParent = new Scope(targetScope);
+                if (cte.query().withClause() != null) {
+                    registerCtes(cte.query().withClause(), innerParent);
                 }
+                Scope baseScope = analyzeQueryTerm(setOp.left, innerParent);
+                applyCteColumnAliases(baseScope, aliases);
+                // 提前注册非递归基项，确保递归分支引用自身 CTE 时不会误判为物理表
+                targetScope.registerCte(cteName, baseScope);
+                Scope recursiveScope = analyzeQueryTerm(setOp.right, innerParent);
+                cteScope = Scope.mergeSetOperation(baseScope, recursiveScope, innerParent);
+            } else {
+                cteScope = analyzeQuery(cte.query(), targetScope);
             }
+
+            applyCteColumnAliases(cteScope, aliases);
             targetScope.registerCte(cteName, cteScope);
+        }
+    }
+
+    private void applyCteColumnAliases(Scope cteScope, List<String> aliases) {
+        if (aliases == null || aliases.isEmpty()) {
+            return;
+        }
+        List<OutputColumn> outputs = cteScope.getOutputColumns();
+        for (int i = 0; i < aliases.size() && i < outputs.size(); i++) {
+            outputs.get(i).setName(aliases.get(i));
         }
     }
 
@@ -435,57 +531,75 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
             processTableReferenceList(ctx.tableReferenceList(), specScope);
         }
 
-        // 2. SELECT 投影列
-        if (ctx.selectItem() != null) {
-            for (HuaweiDwsParser.SelectItemContext item : ctx.selectItem()) {
-                if (item instanceof HuaweiDwsParser.SelectAllContext) {
-                    HuaweiDwsParser.SelectAllContext all = (HuaweiDwsParser.SelectAllContext) item;
-                    String qualifier = null;
-                    if (all.qualifiedName() != null) {
-                        List<String> parts = extractQualifiedName(all.qualifiedName());
-                        qualifier = parts.get(parts.size() - 1);
-                    }
-                    for (OutputColumn col : specScope.expandStar(qualifier, context.getMetadataProvider())) {
-                        specScope.addOutputColumn(col);
-                    }
-                } else if (item instanceof HuaweiDwsParser.SelectSingleContext) {
-                    HuaweiDwsParser.SelectSingleContext single = (HuaweiDwsParser.SelectSingleContext) item;
-                    HuaweiDwsParser.ExpressionContext expr = single.expression();
-                    Set<ColumnInfo> srcCols = extractColumnsFromExpression(expr, specScope);
-                    String exprText = getOriginalText(expr);
-                    String alias = single.alias != null
-                            ? cleanIdentifier(single.alias.getText())
-                            : inferExpressionName(expr, exprText);
-                    specScope.addOutputColumn(OutputColumn.builder()
-                            .name(alias)
-                            .expression(exprText)
-                            .sourceColumns(srcCols)
-                            .build());
+        // 1.5 收集当前查询块的命名 WINDOW 定义（供 SELECT / ORDER BY 中的 OVER windowName 使用）
+        Map<String, HuaweiDwsParser.WindowSpecContext> prevNamedWindows = this.currentNamedWindows;
+        if (ctx.windowDefinition() != null && !ctx.windowDefinition().isEmpty()) {
+            Map<String, HuaweiDwsParser.WindowSpecContext> winMap = new LinkedHashMap<>();
+            for (HuaweiDwsParser.WindowDefinitionContext wd : ctx.windowDefinition()) {
+                if (wd.identifier() != null && wd.windowSpec() != null) {
+                    winMap.put(cleanIdentifier(wd.identifier().getText()).toLowerCase(Locale.ROOT), wd.windowSpec());
                 }
             }
+            this.currentNamedWindows = winMap;
+        } else {
+            this.currentNamedWindows = Collections.emptyMap();
         }
 
-        // 3. WHERE
-        if (ctx.where != null) {
-            Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.where, specScope);
-            context.addCondition(ConditionType.WHERE, getOriginalText(ctx.where), cols);
-        }
-
-        // 4. GROUP BY
-        if (ctx.groupingElement() != null && !ctx.groupingElement().isEmpty()) {
-            Set<ColumnInfo> groupCols = new LinkedHashSet<>();
-            List<String> exprTexts = new ArrayList<>();
-            for (HuaweiDwsParser.GroupingElementContext ge : ctx.groupingElement()) {
-                groupCols.addAll(extractColumnsFromExpression(ge, specScope));
-                exprTexts.add(getOriginalText(ge));
+        try {
+            // 2. SELECT 投影列
+            if (ctx.selectItem() != null) {
+                for (HuaweiDwsParser.SelectItemContext item : ctx.selectItem()) {
+                    if (item instanceof HuaweiDwsParser.SelectAllContext) {
+                        HuaweiDwsParser.SelectAllContext all = (HuaweiDwsParser.SelectAllContext) item;
+                        String qualifier = null;
+                        if (all.qualifiedName() != null) {
+                            List<String> parts = extractQualifiedName(all.qualifiedName());
+                            qualifier = parts.get(parts.size() - 1);
+                        }
+                        for (OutputColumn col : specScope.expandStar(qualifier, context.getMetadataProvider())) {
+                            specScope.addOutputColumn(col);
+                        }
+                    } else if (item instanceof HuaweiDwsParser.SelectSingleContext) {
+                        HuaweiDwsParser.SelectSingleContext single = (HuaweiDwsParser.SelectSingleContext) item;
+                        HuaweiDwsParser.ExpressionContext expr = single.expression();
+                        Set<ColumnInfo> srcCols = extractColumnsFromExpression(expr, specScope);
+                        String exprText = getOriginalText(expr);
+                        String alias = single.alias != null
+                                ? cleanIdentifier(single.alias.getText())
+                                : inferExpressionName(expr, exprText);
+                        specScope.addOutputColumn(OutputColumn.builder()
+                                .name(alias)
+                                .expression(exprText)
+                                .sourceColumns(srcCols)
+                                .build());
+                    }
+                }
             }
-            context.addCondition(ConditionType.GROUP_BY, String.join(", ", exprTexts), groupCols);
-        }
 
-        // 5. HAVING
-        if (ctx.having != null) {
-            Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.having, specScope);
-            context.addCondition(ConditionType.HAVING, getOriginalText(ctx.having), cols);
+            // 3. WHERE
+            if (ctx.where != null) {
+                Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.where, specScope);
+                context.addCondition(ConditionType.WHERE, getOriginalText(ctx.where), cols);
+            }
+
+            // 4. GROUP BY
+            if (ctx.groupingElement() != null && !ctx.groupingElement().isEmpty()) {
+                Set<ColumnInfo> groupCols = new LinkedHashSet<>();
+                List<String> exprTexts = new ArrayList<>();
+                for (HuaweiDwsParser.GroupingElementContext ge : ctx.groupingElement()) {
+                    groupCols.addAll(extractColumnsFromExpression(ge, specScope));
+                    exprTexts.add(getOriginalText(ge));
+                }
+                context.addCondition(ConditionType.GROUP_BY, String.join(", ", exprTexts), groupCols);
+            }
+
+            // 5. HAVING
+            if (ctx.having != null) {
+                Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.having, specScope);
+                context.addCondition(ConditionType.HAVING, getOriginalText(ctx.having), cols);
+            }
+        } finally {
+            this.currentNamedWindows = prevNamedWindows;
         }
 
         return specScope;
@@ -504,21 +618,27 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
             processTablePrimary(((HuaweiDwsParser.TableRefDefaultContext) refCtx).tablePrimary(), scope);
         } else if (refCtx instanceof HuaweiDwsParser.JoinRelationContext) {
             HuaweiDwsParser.JoinRelationContext join = (HuaweiDwsParser.JoinRelationContext) refCtx;
+            int beforeLeft = scope.getRelations().size();
             processTableReference(join.left, scope);
             processTablePrimary(join.right, scope);
+            int afterRight = scope.getRelations().size();
             if (join.joinCriteria() instanceof HuaweiDwsParser.JoinOnCriteriaContext) {
                 HuaweiDwsParser.JoinOnCriteriaContext onCtx = (HuaweiDwsParser.JoinOnCriteriaContext) join.joinCriteria();
                 Set<ColumnInfo> cols = extractColumnsFromExpression(onCtx.expression(), scope);
                 context.addCondition(ConditionType.JOIN_ON, getOriginalText(onCtx.expression()), cols);
             } else if (join.joinCriteria() instanceof HuaweiDwsParser.JoinUsingCriteriaContext) {
                 HuaweiDwsParser.JoinUsingCriteriaContext usingCtx = (HuaweiDwsParser.JoinUsingCriteriaContext) join.joinCriteria();
-                Set<ColumnInfo> resolved = new LinkedHashSet<>();
+                List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
+                Set<ColumnInfo> allResolved = new LinkedHashSet<>();
                 for (String col : extractColumnList(usingCtx.columnList())) {
-                    for (RelationSource r : scope.getRelations()) {
-                        resolved.addAll(r.resolveColumn(col));
+                    Set<ColumnInfo> colResolved = new LinkedHashSet<>();
+                    for (RelationSource r : joinParticipants) {
+                        colResolved.addAll(r.resolveColumn(col));
                     }
+                    scope.registerUsingColumn(col, colResolved);
+                    allResolved.addAll(colResolved);
                 }
-                context.addCondition(ConditionType.JOIN_ON, getOriginalText(usingCtx), resolved);
+                context.addCondition(ConditionType.JOIN_ON, getOriginalText(usingCtx), allResolved);
             }
         }
     }
@@ -593,32 +713,29 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
     // ===================== Expression Column Extraction =====================
 
     private String inferExpressionName(HuaweiDwsParser.ExpressionContext expr, String fallback) {
-        List<String> chain = new ArrayList<>();
-        new HuaweiDwsParserBaseVisitor<Void>() {
-            @Override
-            public Void visitColumnRefExpr(HuaweiDwsParser.ColumnRefExprContext ctx) {
-                chain.add(cleanIdentifier(ctx.identifier().getText()));
-                return null;
+        if (expr == null || !(expr.booleanExpression() instanceof HuaweiDwsParser.PredicatedExprContext)) {
+            return fallback;
+        }
+        HuaweiDwsParser.PredicatedContext pred =
+                ((HuaweiDwsParser.PredicatedExprContext) expr.booleanExpression()).predicated();
+        if (pred == null || pred.predicate() != null) {
+            return fallback;
+        }
+        HuaweiDwsParser.ValueExpressionContext val = pred.valueExpression();
+        while (val instanceof HuaweiDwsParser.TypeCastExprContext) {
+            val = ((HuaweiDwsParser.TypeCastExprContext) val).valueExpression();
+        }
+        if (val instanceof HuaweiDwsParser.DereferenceExprContext) {
+            return cleanIdentifier(((HuaweiDwsParser.DereferenceExprContext) val).fieldName.getText());
+        }
+        if (val instanceof HuaweiDwsParser.ValuePrimaryContext) {
+            HuaweiDwsParser.PrimaryExpressionContext primary =
+                    ((HuaweiDwsParser.ValuePrimaryContext) val).primaryExpression();
+            if (primary instanceof HuaweiDwsParser.ColumnRefExprContext) {
+                return cleanIdentifier(((HuaweiDwsParser.ColumnRefExprContext) primary).identifier().getText());
             }
-
-            @Override
-            public Void visitDereferenceExpr(HuaweiDwsParser.DereferenceExprContext ctx) {
-                chain.add(cleanIdentifier(ctx.fieldName.getText()));
-                return null;
-            }
-
-            @Override
-            public Void visitTypeCastExpr(HuaweiDwsParser.TypeCastExprContext ctx) {
-                return visit(ctx.valueExpression());
-            }
-
-            @Override
-            public Void visitFunctionCallExpr(HuaweiDwsParser.FunctionCallExprContext ctx) {
-                // 函数表达式没有简单列名，保留 fallback
-                return null;
-            }
-        }.visit(expr);
-        return chain.size() == 1 ? chain.get(0) : fallback;
+        }
+        return fallback;
     }
 
     private Set<ColumnInfo> extractColumnsFromExpression(ParserRuleContext exprCtx, Scope scope) {
@@ -680,6 +797,14 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
             }
 
             @Override
+            public Void visitCollateExpr(HuaweiDwsParser.CollateExprContext ctx) {
+                if (ctx.valueExpression() != null) {
+                    visit(ctx.valueExpression());
+                }
+                return null;
+            }
+
+            @Override
             public Void visitExtractExpr(HuaweiDwsParser.ExtractExprContext ctx) {
                 if (ctx.expression() != null) {
                     visit(ctx.expression());
@@ -702,6 +827,12 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
                 }
                 if (ctx.windowSpec() != null) {
                     visit(ctx.windowSpec());
+                } else if (ctx.windowName != null) {
+                    String winKey = cleanIdentifier(ctx.windowName.getText()).toLowerCase(Locale.ROOT);
+                    HuaweiDwsParser.WindowSpecContext namedSpec = currentNamedWindows.get(winKey);
+                    if (namedSpec != null) {
+                        visit(namedSpec);
+                    }
                 }
                 return null;
             }

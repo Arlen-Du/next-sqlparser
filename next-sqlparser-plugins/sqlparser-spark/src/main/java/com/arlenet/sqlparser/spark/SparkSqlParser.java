@@ -43,7 +43,7 @@ public class SparkSqlParser implements NextSqlParser {
     @Override
     public SqlLineageResult parseLineage(String sql, Environment environment) {
         LineageContext context = parseSingleStatement(sql, environment, new LinkedHashMap<>());
-        return context.buildResult(context.getSessionViews().get("__last__"));
+        return context.buildResult(context.getRootScope());
     }
 
     @Override
@@ -70,8 +70,7 @@ public class SparkSqlParser implements NextSqlParser {
             if (!ctx.getMultiTargetResults().isEmpty()) {
                 results.addAll(ctx.getMultiTargetResults());
             } else {
-                Scope lastScope = sessionViews.remove("__last__");
-                results.add(ctx.buildResult(lastScope));
+                results.add(ctx.buildResult(ctx.getRootScope()));
             }
         }
         return results;
@@ -85,6 +84,13 @@ public class SparkSqlParser implements NextSqlParser {
         UpperCaseCharStream upperStream = new UpperCaseCharStream(rawStream);
         SqlBaseLexer lexer = new SqlBaseLexer(upperStream);
         lexer.removeErrorListeners();
+        lexer.addErrorListener(new BaseErrorListener() {
+            @Override
+            public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol,
+                                    int line, int charPositionInLine, String msg, RecognitionException ex) {
+                throw new SqlParseException(msg, line, charPositionInLine, sql, ex);
+            }
+        });
         CommonTokenStream tokenStream = new CommonTokenStream(lexer);
         SqlBaseParser parser = new SqlBaseParser(tokenStream);
         parser.removeErrorListeners();
@@ -113,7 +119,7 @@ public class SparkSqlParser implements NextSqlParser {
         LineageContext context = new LineageContext(environment, sessionViews);
         SparkSqlLineageAstVisitor visitor = new SparkSqlLineageAstVisitor(context, rawStream);
         visitor.visit(tree);
-        sessionViews.put("__last__", visitor.getRootScope());
+        context.setRootScope(visitor.getRootScope());
         return context;
     }
 }

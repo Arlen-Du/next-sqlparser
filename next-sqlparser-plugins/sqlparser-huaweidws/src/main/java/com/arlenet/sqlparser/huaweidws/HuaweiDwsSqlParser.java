@@ -43,12 +43,12 @@ public class HuaweiDwsSqlParser implements NextSqlParser {
     @Override
     public SqlLineageResult parseLineage(String sql, Environment environment) {
         LineageContext context = parseSingleStatement(sql, environment, new LinkedHashMap<>());
-        return context.buildResult(context.getSessionViews().get("__last__"));
+        return context.buildResult(context.getRootScope());
     }
 
     @Override
     public List<SqlLineageResult> parseLineages(String sqlScript, Environment environment) {
-        List<String> statements = SqlSplitter.split(sqlScript);
+        List<String> statements = SqlSplitter.split(sqlScript, true);
         List<SqlLineageResult> results = new ArrayList<>(statements.size());
         Map<String, Scope> sessionViews = new LinkedHashMap<>();
 
@@ -67,8 +67,7 @@ public class HuaweiDwsSqlParser implements NextSqlParser {
             if (ctx.getSwitchedDatabase() != null) {
                 sessionEnv.setDefaultDatabase(ctx.getSwitchedDatabase());
             }
-            Scope lastScope = sessionViews.remove("__last__");
-            results.add(ctx.buildResult(lastScope));
+            results.add(ctx.buildResult(ctx.getRootScope()));
         }
         return results;
     }
@@ -115,7 +114,7 @@ public class HuaweiDwsSqlParser implements NextSqlParser {
         LineageContext context = new LineageContext(environment, sessionViews);
         HuaweiDwsSqlLineageAstVisitor visitor = new HuaweiDwsSqlLineageAstVisitor(context, rawStream);
         visitor.visit(tree);
-        sessionViews.put("__last__", visitor.getRootScope());
+        context.setRootScope(visitor.getRootScope());
         return context;
     }
 }

@@ -108,6 +108,15 @@ public class LineageWebServerTest {
         ParseResponse badResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(badReq)), ParseResponse.class);
         assertFalse(badResp.isSuccess());
         assertNotNull(badResp.getErrorMessage());
+
+        // 跨语句大小写不一致的表名应合并为同一个图节点
+        ParseRequest caseReq = new ParseRequest();
+        caseReq.setEngine("HuaweiDWS");
+        caseReq.setSql("CREATE TABLE DWS.MID_A AS SELECT id FROM ODS.SRC;\n" +
+                "INSERT INTO ads.final_b SELECT id FROM dws.mid_a;");
+        ParseResponse caseResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(caseReq)), ParseResponse.class);
+        assertTrue(caseResp.isSuccess());
+        assertEquals(3, caseResp.getMergedGraph().getNodes().size());
     }
 
     private String httpGet(String urlStr) throws Exception {

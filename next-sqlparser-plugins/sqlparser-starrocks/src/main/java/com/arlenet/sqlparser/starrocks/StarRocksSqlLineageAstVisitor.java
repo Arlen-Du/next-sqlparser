@@ -325,25 +325,31 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
     }
 
     private void processRelation(StarRocksParser.RelationContext relCtx, Scope scope) {
+        int beforeLeft = scope.getRelations().size();
         if (relCtx.relationPrimary() != null) {
             processRelationPrimary(relCtx.relationPrimary(), scope);
         }
         if (relCtx.joinRelation() != null) {
             for (StarRocksParser.JoinRelationContext joinCtx : relCtx.joinRelation()) {
                 processRelationPrimary(joinCtx.rightRelation, scope);
+                int afterRight = scope.getRelations().size();
                 if (joinCtx.joinCriteria() != null) {
                     if (joinCtx.joinCriteria().expression() != null) {
                         Set<ColumnInfo> cols = extractColumnsFromExpression(joinCtx.joinCriteria().expression(), scope);
                         context.addCondition(ConditionType.JOIN_ON, getOriginalText(joinCtx.joinCriteria().expression()), cols);
                     } else if (joinCtx.joinCriteria().identifier() != null && !joinCtx.joinCriteria().identifier().isEmpty()) {
-                        Set<ColumnInfo> resolved = new LinkedHashSet<>();
+                        List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
+                        Set<ColumnInfo> allResolved = new LinkedHashSet<>();
                         for (StarRocksParser.IdentifierContext id : joinCtx.joinCriteria().identifier()) {
                             String col = cleanIdentifier(id.getText());
-                            for (RelationSource r : scope.getRelations()) {
-                                resolved.addAll(r.resolveColumn(col));
+                            Set<ColumnInfo> colResolved = new LinkedHashSet<>();
+                            for (RelationSource r : joinParticipants) {
+                                colResolved.addAll(r.resolveColumn(col));
                             }
+                            scope.registerUsingColumn(col, colResolved);
+                            allResolved.addAll(colResolved);
                         }
-                        context.addCondition(ConditionType.JOIN_ON, getOriginalText(joinCtx.joinCriteria()), resolved);
+                        context.addCondition(ConditionType.JOIN_ON, getOriginalText(joinCtx.joinCriteria()), allResolved);
                     }
                 }
             }
@@ -404,26 +410,33 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
     }
 
     private String inferExpressionName(StarRocksParser.ExpressionContext expr, String fallback) {
-        List<String> chain = new ArrayList<>();
-        new StarRocksBaseVisitor<Void>() {
-            @Override
-            public Void visitColumnRef(StarRocksParser.ColumnRefContext ctx) {
-                chain.add(cleanIdentifier(ctx.columnReference().identifier().getText()));
-                return null;
+        if (!(expr instanceof StarRocksParser.ExpressionDefaultContext)) {
+            return fallback;
+        }
+        StarRocksParser.ExpressionDefaultContext ed = (StarRocksParser.ExpressionDefaultContext) expr;
+        if (ed.BINARY() != null || !(ed.booleanExpression() instanceof StarRocksParser.BooleanExpressionDefaultContext)) {
+            return fallback;
+        }
+        StarRocksParser.PredicateContext pred =
+                ((StarRocksParser.BooleanExpressionDefaultContext) ed.booleanExpression()).predicate();
+        if (pred == null || pred.predicateOperations() != null
+                || !(pred.valueExpression() instanceof StarRocksParser.ValueExpressionDefaultContext)) {
+            return fallback;
+        }
+        StarRocksParser.PrimaryExpressionContext primary =
+                ((StarRocksParser.ValueExpressionDefaultContext) pred.valueExpression()).primaryExpression();
+        if (primary instanceof StarRocksParser.ColumnRefContext) {
+            return cleanIdentifier(((StarRocksParser.ColumnRefContext) primary).columnReference().identifier().getText());
+        } else if (primary instanceof StarRocksParser.DereferenceContext) {
+            StarRocksParser.DereferenceContext deref = (StarRocksParser.DereferenceContext) primary;
+            if (deref.fieldName != null) {
+                return cleanIdentifier(deref.fieldName.getText());
+            } else if (deref.DOT_IDENTIFIER() != null) {
+                String text = deref.DOT_IDENTIFIER().getText();
+                return cleanIdentifier(text.startsWith(".") ? text.substring(1) : text);
             }
-
-            @Override
-            public Void visitDereference(StarRocksParser.DereferenceContext ctx) {
-                if (ctx.fieldName != null) {
-                    chain.add(cleanIdentifier(ctx.fieldName.getText()));
-                } else if (ctx.DOT_IDENTIFIER() != null) {
-                    String text = ctx.DOT_IDENTIFIER().getText();
-                    chain.add(cleanIdentifier(text.startsWith(".") ? text.substring(1) : text));
-                }
-                return null;
-            }
-        }.visit(expr);
-        return chain.size() == 1 ? chain.get(0) : fallback;
+        }
+        return fallback;
     }
 
     private Set<ColumnInfo> extractColumnsFromExpression(ParserRuleContext exprCtx, Scope scope) {

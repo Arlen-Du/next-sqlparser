@@ -22,6 +22,7 @@ public class Scope {
     private final Map<String, RelationSource> aliasRelationMap = new LinkedHashMap<>();
     private final List<RelationSource> relations = new ArrayList<>();
     private final List<OutputColumn> outputColumns = new ArrayList<>();
+    private final Map<String, Set<ColumnInfo>> usingColumnMap = new LinkedHashMap<>();
 
     public Scope(Scope parent) {
         this.parent = parent;
@@ -92,6 +93,13 @@ public class Scope {
         outputColumns.add(outputColumn);
     }
 
+    public void registerUsingColumn(String columnName, Set<ColumnInfo> resolvedColumns) {
+        if (columnName != null && resolvedColumns != null && !resolvedColumns.isEmpty()) {
+            usingColumnMap.computeIfAbsent(columnName.toLowerCase(Locale.ROOT), k -> new LinkedHashSet<>())
+                    .addAll(resolvedColumns);
+        }
+    }
+
     /**
      * 解析字段引用（支持带表前缀 qualifier.columnName 或无前缀 columnName）
      */
@@ -127,6 +135,12 @@ public class Scope {
                 resolved.addAll(rel.resolveColumn(columnName));
             }
             return resolved;
+        }
+
+        // 2.5 检查 JOIN USING 显式关联列（避免多表 JOIN 时误归属到未参与该 USING 的其他表）
+        Set<ColumnInfo> usingResolved = usingColumnMap.get(columnName.toLowerCase(Locale.ROOT));
+        if (usingResolved != null && !usingResolved.isEmpty()) {
+            return new LinkedHashSet<>(usingResolved);
         }
 
         // 3. 若当前查询只有一个非 LateralView 数据源，直接绑定到该数据源

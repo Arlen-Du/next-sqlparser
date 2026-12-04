@@ -466,23 +466,29 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
     }
 
     private void processRelation(SqlBaseParser.RelationContext relCtx, Scope scope) {
+        int beforeLeft = scope.getRelations().size();
         processRelationPrimary(relCtx.relationPrimary(), scope);
         if (relCtx.joinRelation() != null) {
             for (SqlBaseParser.JoinRelationContext joinCtx : relCtx.joinRelation()) {
                 processRelationPrimary(joinCtx.right, scope);
+                int afterRight = scope.getRelations().size();
                 if (joinCtx.joinCriteria() != null) {
                     if (joinCtx.joinCriteria().booleanExpression() != null) {
                         Set<ColumnInfo> cols = extractColumnsFromExpression(joinCtx.joinCriteria().booleanExpression(), scope);
                         context.addCondition(ConditionType.JOIN_ON, getOriginalText(joinCtx.joinCriteria().booleanExpression()), cols);
                     } else if (joinCtx.joinCriteria().identifierList() != null) {
                         List<String> usingCols = extractIdentifierList(joinCtx.joinCriteria().identifierList());
-                        Set<ColumnInfo> resolved = new LinkedHashSet<>();
+                        List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
+                        Set<ColumnInfo> allResolved = new LinkedHashSet<>();
                         for (String uCol : usingCols) {
-                            for (RelationSource r : scope.getRelations()) {
-                                resolved.addAll(r.resolveColumn(uCol));
+                            Set<ColumnInfo> colResolved = new LinkedHashSet<>();
+                            for (RelationSource r : joinParticipants) {
+                                colResolved.addAll(r.resolveColumn(uCol));
                             }
+                            scope.registerUsingColumn(uCol, colResolved);
+                            allResolved.addAll(colResolved);
                         }
-                        context.addCondition(ConditionType.JOIN_ON, getOriginalText(joinCtx.joinCriteria()), resolved);
+                        context.addCondition(ConditionType.JOIN_ON, getOriginalText(joinCtx.joinCriteria()), allResolved);
                     }
                 }
             }

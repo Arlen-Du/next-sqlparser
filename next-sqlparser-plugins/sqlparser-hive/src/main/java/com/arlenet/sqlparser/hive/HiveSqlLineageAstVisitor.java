@@ -185,6 +185,28 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
                     Set<ColumnInfo> cols = extractColumnsFromExpression(wnm.expression(), mergeScope);
                     context.addCondition(ConditionType.WHERE, getOriginalText(wnm.expression()), cols);
                 }
+                if (wnm.valueRowConstructor() != null
+                        && wnm.valueRowConstructor().expressionsInParenthesis() != null
+                        && wnm.valueRowConstructor().expressionsInParenthesis().expressionsNotInParenthesis() != null) {
+                    HiveParser.ExpressionsNotInParenthesisContext exprList =
+                            wnm.valueRowConstructor().expressionsInParenthesis().expressionsNotInParenthesis();
+                    List<HiveParser.ExpressionContext> exprs = new ArrayList<>();
+                    if (exprList.expression() != null) {
+                        exprs.add(exprList.expression());
+                    }
+                    if (exprList.expressionPart() != null && exprList.expressionPart().expression() != null) {
+                        exprs.addAll(exprList.expressionPart().expression());
+                    }
+                    List<String> metaCols = context.getMetadataProvider() != null
+                            ? context.getMetadataProvider().getTableColumns(
+                                    targetTable.getCatalog(), targetTable.getDatabase(), targetTable.getTable())
+                            : Collections.emptyList();
+                    for (int i = 0; i < exprs.size(); i++) {
+                        String colName = (metaCols != null && i < metaCols.size()) ? metaCols.get(i) : "col_" + i;
+                        Set<ColumnInfo> srcCols = extractColumnsFromExpression(exprs.get(i), mergeScope);
+                        mergeOrAddOutputColumn(mergeScope, colName, getOriginalText(exprs.get(i)), srcCols);
+                    }
+                }
             }
         }
 
@@ -435,6 +457,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
     }
 
     private void processJoinSource(HiveParser.JoinSourceContext joinSource, Scope scope) {
+        int beforeLeft = scope.getRelations().size();
         if (joinSource.atomjoinSource() != null) {
             processAtomJoinSource(joinSource.atomjoinSource(), scope);
         }
@@ -443,6 +466,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
                 processJoinSourcePart(part, scope);
             }
         }
+        int afterRight = scope.getRelations().size();
         if (joinSource.expression() != null) {
             for (HiveParser.ExpressionContext onExpr : joinSource.expression()) {
                 Set<ColumnInfo> cols = extractColumnsFromExpression(onExpr, scope);
@@ -450,17 +474,21 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
             }
         }
         if (joinSource.columnParenthesesList() != null) {
+            List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
             for (HiveParser.ColumnParenthesesListContext usingList : joinSource.columnParenthesesList()) {
-                Set<ColumnInfo> resolved = new LinkedHashSet<>();
+                Set<ColumnInfo> allResolved = new LinkedHashSet<>();
                 if (usingList.columnNameList() != null && usingList.columnNameList().columnName() != null) {
                     for (HiveParser.ColumnNameContext cn : usingList.columnNameList().columnName()) {
                         String col = cleanIdentifier(cn.getText());
-                        for (RelationSource r : scope.getRelations()) {
-                            resolved.addAll(r.resolveColumn(col));
+                        Set<ColumnInfo> colResolved = new LinkedHashSet<>();
+                        for (RelationSource r : joinParticipants) {
+                            colResolved.addAll(r.resolveColumn(col));
                         }
+                        scope.registerUsingColumn(col, colResolved);
+                        allResolved.addAll(colResolved);
                     }
                 }
-                context.addCondition(ConditionType.JOIN_ON, getOriginalText(usingList), resolved);
+                context.addCondition(ConditionType.JOIN_ON, getOriginalText(usingList), allResolved);
             }
         }
     }
@@ -604,22 +632,25 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
     }
 
     private String inferExpressionName(HiveParser.ExpressionContext expr, String fallback) {
-        List<String> names = new ArrayList<>();
-        new HiveParserBaseVisitor<Void>() {
-            @Override
-            public Void visitPrecedenceExpression(HiveParser.PrecedenceExpressionContext ctx) {
-                if (ctx.atomExpression() != null && ctx.atomExpression().tableOrColumn() != null) {
-                    if (ctx.identifier() != null && !ctx.identifier().isEmpty()) {
-                        names.add(cleanIdentifier(ctx.identifier(ctx.identifier().size() - 1).getText()));
-                    } else {
-                        names.add(cleanIdentifier(ctx.atomExpression().tableOrColumn().getText()));
-                    }
-                    return null;
-                }
-                return super.visitPrecedenceExpression(ctx);
+        ParserRuleContext cur = expr;
+        while (cur != null && !(cur instanceof HiveParser.PrecedenceExpressionContext)) {
+            if (cur.getChildCount() == 1 && cur.getChild(0) instanceof ParserRuleContext) {
+                cur = (ParserRuleContext) cur.getChild(0);
+            } else {
+                return fallback;
             }
-        }.visit(expr);
-        return names.size() == 1 ? names.get(0) : fallback;
+        }
+        if (cur instanceof HiveParser.PrecedenceExpressionContext) {
+            HiveParser.PrecedenceExpressionContext prec = (HiveParser.PrecedenceExpressionContext) cur;
+            if (prec.atomExpression() != null && prec.atomExpression().tableOrColumn() != null
+                    && (prec.expression() == null || prec.expression().isEmpty())) {
+                if (prec.identifier() != null && !prec.identifier().isEmpty()) {
+                    return cleanIdentifier(prec.identifier(prec.identifier().size() - 1).getText());
+                }
+                return cleanIdentifier(prec.atomExpression().tableOrColumn().getText());
+            }
+        }
+        return fallback;
     }
 
     private Set<ColumnInfo> extractColumnsFromExpression(ParserRuleContext exprCtx, Scope scope) {

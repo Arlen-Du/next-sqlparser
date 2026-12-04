@@ -40,6 +40,7 @@ import com.facebook.presto.sql.tree.Query;
 import com.facebook.presto.sql.tree.QueryBody;
 import com.facebook.presto.sql.tree.QuerySpecification;
 import com.facebook.presto.sql.tree.Relation;
+import com.facebook.presto.sql.tree.Row;
 import com.facebook.presto.sql.tree.SampledRelation;
 import com.facebook.presto.sql.tree.SelectItem;
 import com.facebook.presto.sql.tree.SetOperation;
@@ -54,6 +55,7 @@ import com.facebook.presto.sql.tree.Unnest;
 import com.facebook.presto.sql.tree.Update;
 import com.facebook.presto.sql.tree.UpdateAssignment;
 import com.facebook.presto.sql.tree.Use;
+import com.facebook.presto.sql.tree.Values;
 import com.facebook.presto.sql.tree.With;
 import com.facebook.presto.sql.tree.WithQuery;
 
@@ -239,6 +241,40 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
                 tableScope.addOutputColumn(col);
             }
             return tableScope;
+        } else if (body instanceof Values) {
+            Values values = (Values) body;
+            Scope valuesScope = new Scope(parentScope);
+            List<Expression> rows = values.getRows();
+            if (!rows.isEmpty()) {
+                Expression first = rows.get(0);
+                if (first instanceof Row) {
+                    int colCount = ((Row) first).getItems().size();
+                    for (int i = 0; i < colCount; i++) {
+                        Set<ColumnInfo> srcCols = new LinkedHashSet<>();
+                        for (Expression r : rows) {
+                            if (r instanceof Row && i < ((Row) r).getItems().size()) {
+                                srcCols.addAll(extractColumnsFromExpression(((Row) r).getItems().get(i), valuesScope));
+                            }
+                        }
+                        valuesScope.addOutputColumn(OutputColumn.builder()
+                                .name("col_" + i)
+                                .expression(formatExpr(((Row) first).getItems().get(i)))
+                                .sourceColumns(srcCols)
+                                .build());
+                    }
+                } else {
+                    Set<ColumnInfo> srcCols = new LinkedHashSet<>();
+                    for (Expression r : rows) {
+                        srcCols.addAll(extractColumnsFromExpression(r, valuesScope));
+                    }
+                    valuesScope.addOutputColumn(OutputColumn.builder()
+                            .name("col_0")
+                            .expression(formatExpr(first))
+                            .sourceColumns(srcCols)
+                            .build());
+                }
+            }
+            return valuesScope;
         }
         return new Scope(parentScope);
     }
@@ -365,8 +401,10 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
             scope.addRelation(alias, new RelationSource.LateralViewSource(alias, effectiveCols, inputCols));
         } else if (relation instanceof Join) {
             Join join = (Join) relation;
+            int beforeLeft = scope.getRelations().size();
             processRelation(join.getLeft(), scope, null, Collections.emptyList());
             processRelation(join.getRight(), scope, null, Collections.emptyList());
+            int afterRight = scope.getRelations().size();
             if (join.getCriteria().isPresent()) {
                 JoinCriteria criteria = join.getCriteria().get();
                 if (criteria instanceof JoinOn) {
@@ -375,15 +413,19 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
                     context.addCondition(ConditionType.JOIN_ON, formatExpr(onExpr), cols);
                 } else if (criteria instanceof JoinUsing) {
                     List<Identifier> usingCols = ((JoinUsing) criteria).getColumns();
-                    Set<ColumnInfo> resolved = new LinkedHashSet<>();
+                    List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
+                    Set<ColumnInfo> allResolved = new LinkedHashSet<>();
                     List<String> colNames = new ArrayList<>();
                     for (Identifier id : usingCols) {
                         colNames.add(id.getValue());
-                        for (RelationSource r : scope.getRelations()) {
-                            resolved.addAll(r.resolveColumn(id.getValue()));
+                        Set<ColumnInfo> colResolved = new LinkedHashSet<>();
+                        for (RelationSource r : joinParticipants) {
+                            colResolved.addAll(r.resolveColumn(id.getValue()));
                         }
+                        scope.registerUsingColumn(id.getValue(), colResolved);
+                        allResolved.addAll(colResolved);
                     }
-                    context.addCondition(ConditionType.JOIN_ON, "USING (" + String.join(", ", colNames) + ")", resolved);
+                    context.addCondition(ConditionType.JOIN_ON, "USING (" + String.join(", ", colNames) + ")", allResolved);
                 }
             }
         }

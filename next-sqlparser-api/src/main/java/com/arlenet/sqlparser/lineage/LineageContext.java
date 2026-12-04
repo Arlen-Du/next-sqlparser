@@ -46,6 +46,11 @@ public class LineageContext {
     private final Map<String, Scope> sessionViews;
 
     /**
+     * 当前语句顶层查询作用域
+     */
+    private Scope rootScope;
+
+    /**
      * USE 语句切换的数据库/目录
      */
     private String switchedDatabase;
@@ -136,34 +141,58 @@ public class LineageContext {
 
         if (rootScope != null) {
             List<OutputColumn> outputs = rootScope.getOutputColumns();
-            List<String> targetColNames = resolveTargetColumnNames(outputs, tgtTable, tgtCols);
+            List<String> targetColNames = resolveTargetColumnNames(opType, outputs, tgtTable, tgtCols);
 
             TableInfo colOwnerTable = tgtTable != null
                     ? new TableInfo(tgtTable.getCatalog(), tgtTable.getDatabase(), tgtTable.getTable(), tgtTable.getOperatorType())
                     : new TableInfo(null, null, "RESULT", OperatorType.SELECT);
 
-            for (int i = 0; i < outputs.size(); i++) {
-                OutputColumn out = outputs.get(i);
-                String targetColName = i < targetColNames.size() ? targetColNames.get(i) : out.getName();
-                ColumnInfo targetCol = new ColumnInfo(colOwnerTable, targetColName, out.getName());
-
-                Set<ColumnInfo> normalizedSources = new LinkedHashSet<>();
-                for (ColumnInfo src : out.getSourceColumns()) {
-                    if ("*".equals(src.getColumnName()) && targetColName != null && !"*".equals(targetColName)) {
-                        normalizedSources.add(new ColumnInfo(src.getTableInfo(), targetColName));
-                    } else {
-                        normalizedSources.add(src);
+            // 若 SELECT 仅返回单个未展开的通配符 *，而目标列已知多列（如 INSERT INTO t(a,b) SELECT * FROM s），按目标列逐一展开
+            if (outputs.size() == 1 && "*".equals(outputs.get(0).getName()) && targetColNames.size() > 1) {
+                OutputColumn starOut = outputs.get(0);
+                for (String targetColName : targetColNames) {
+                    ColumnInfo targetCol = new ColumnInfo(colOwnerTable, targetColName, targetColName);
+                    Set<ColumnInfo> normalizedSources = new LinkedHashSet<>();
+                    for (ColumnInfo src : starOut.getSourceColumns()) {
+                        if ("*".equals(src.getColumnName()) && targetColName != null && !"*".equals(targetColName)) {
+                            normalizedSources.add(new ColumnInfo(src.getTableInfo(), targetColName));
+                        } else {
+                            normalizedSources.add(src);
+                        }
+                    }
+                    columnLineages.add(ColumnLineage.builder()
+                            .targetColumn(targetCol)
+                            .sourceColumns(normalizedSources)
+                            .expression(starOut.getExpression())
+                            .build());
+                    for (ColumnInfo src : normalizedSources) {
+                        edges.add(new LinageShip<>(src, targetCol));
                     }
                 }
+            } else {
+                for (int i = 0; i < outputs.size(); i++) {
+                    OutputColumn out = outputs.get(i);
+                    String targetColName = i < targetColNames.size() ? targetColNames.get(i) : out.getName();
+                    ColumnInfo targetCol = new ColumnInfo(colOwnerTable, targetColName, out.getName());
 
-                columnLineages.add(ColumnLineage.builder()
-                        .targetColumn(targetCol)
-                        .sourceColumns(normalizedSources)
-                        .expression(out.getExpression())
-                        .build());
+                    Set<ColumnInfo> normalizedSources = new LinkedHashSet<>();
+                    for (ColumnInfo src : out.getSourceColumns()) {
+                        if ("*".equals(src.getColumnName()) && targetColName != null && !"*".equals(targetColName)) {
+                            normalizedSources.add(new ColumnInfo(src.getTableInfo(), targetColName));
+                        } else {
+                            normalizedSources.add(src);
+                        }
+                    }
 
-                for (ColumnInfo src : normalizedSources) {
-                    edges.add(new LinageShip<>(src, targetCol));
+                    columnLineages.add(ColumnLineage.builder()
+                            .targetColumn(targetCol)
+                            .sourceColumns(normalizedSources)
+                            .expression(out.getExpression())
+                            .build());
+
+                    for (ColumnInfo src : normalizedSources) {
+                        edges.add(new LinageShip<>(src, targetCol));
+                    }
                 }
             }
         }
@@ -178,11 +207,17 @@ public class LineageContext {
                 .build();
     }
 
-    private List<String> resolveTargetColumnNames(List<OutputColumn> outputs, TableInfo tgtTable, List<String> tgtCols) {
+    private List<String> resolveTargetColumnNames(
+            OperatorType opType, List<OutputColumn> outputs, TableInfo tgtTable, List<String> tgtCols) {
         if (tgtCols != null && !tgtCols.isEmpty()) {
             return tgtCols;
         }
-        if (tgtTable != null && getMetadataProvider() != null) {
+        // 仅对按位置映射目标列的语句（INSERT / CTAS / CREATE VIEW）从元数据按序补全列名；
+        // UPDATE / MERGE 的 OutputColumn.name 本身已是明确的被更新列名，不可按表元数据位置覆盖。
+        boolean positionalMapping = opType == OperatorType.INSERT
+                || opType == OperatorType.CREATE_TABLE_AS_SELECT
+                || opType == OperatorType.CREATE_VIEW;
+        if (positionalMapping && tgtTable != null && getMetadataProvider() != null) {
             List<String> metaCols = getMetadataProvider().getTableColumns(
                     tgtTable.getCatalog(), tgtTable.getDatabase(), tgtTable.getTable());
             if (metaCols != null && !metaCols.isEmpty()) {

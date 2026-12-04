@@ -250,4 +250,96 @@ public class HuaweiDwsSqlLineageTest {
         SqlParseException ex = assertThrows(SqlParseException.class, () -> getParser().parseLineage(badSql));
         assertTrue(ex.getMessage() != null && !ex.getMessage().isEmpty());
     }
+
+    @Test
+    public void testDwsRegressionBugsFixed() {
+        Environment metaEnv = Environment.builder()
+                .databaseType(DatabaseType.HuaweiDWS)
+                .metadataProvider((c, d, t) -> "users".equalsIgnoreCase(t)
+                        ? Arrays.asList("id", "name", "level", "score")
+                        : Collections.emptyList())
+                .build();
+
+        // 1. UPDATE 注入元数据时目标列名不被位置错位覆盖
+        SqlLineageResult upd = getParser().parseLineage(
+                "UPDATE dwd.users SET level = s.lv, score = s.sc FROM ods.up s WHERE users.id = s.id", metaEnv);
+        assertEquals("dwd.users.level", upd.getColumnLineages().get(0).getTargetColumn().getFullColumnName());
+        assertEquals("dwd.users.score", upd.getColumnLineages().get(1).getTargetColumn().getFullColumnName());
+
+        // 2. LEFT() / RIGHT() 函数、COLLATE、INTERVAL '1' DAY
+        SqlLineageResult funcs = getParser().parseLineage(
+                "SELECT left(name, 3) AS p1, right(code, 4) AS p2, name COLLATE \"C\" AS n, dt + INTERVAL '1' DAY AS d FROM ods.users");
+        assertEquals(4, funcs.getColumnLineages().size());
+        assertEquals(Collections.singleton("ods.users.name"),
+                funcs.getColumnLineages().get(0).getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 3. WITH RECURSIVE 不将自身误判为物理表
+        SqlLineageResult rec = getParser().parseLineage(
+                "WITH RECURSIVE r(id, pid) AS (" +
+                        "SELECT id, pid FROM ods.tree WHERE pid IS NULL " +
+                        "UNION ALL " +
+                        "SELECT t.id, t.pid FROM ods.tree t JOIN r ON t.pid = r.id" +
+                        ") INSERT INTO dws.tree_flat SELECT id, pid FROM r");
+        assertEquals(Collections.singleton("ods.tree"),
+                rec.getTableLineage().getSourceTables().stream().map(t -> t.getFullTableName()).collect(Collectors.toSet()));
+
+        // 4. SET search_path TO "$user", ads 跳过 "$user"
+        List<SqlLineageResult> sp = getParser().parseLineages(
+                "SET search_path TO \"$user\", ads; INSERT INTO rpt SELECT id FROM ods.users;");
+        assertEquals("ads.rpt", sp.get(1).getTableLineage().getTargetTable().getFullTableName());
+
+        // 5. $$...$$ 含分号与标准单引号内反斜杠不被误切分
+        List<SqlLineageResult> strs = getParser().parseLineages(
+                "SELECT $$a;b$$ AS p, 'C:\\temp\\' AS path, id FROM ods.users; INSERT INTO dws.x SELECT id FROM ods.y;");
+        assertEquals(2, strs.size());
+        assertEquals("dws.x", strs.get(1).getTableLineage().getTargetTable().getFullTableName());
+
+        // 6. INSERT INTO t(a, b) SELECT * FROM s 无元数据时展开全部目标列
+        SqlLineageResult starIns = getParser().parseLineage("INSERT INTO t (a, b) SELECT * FROM s");
+        assertEquals(2, starIns.getColumnLineages().size());
+        assertEquals("t.b", starIns.getColumnLineages().get(1).getTargetColumn().getFullColumnName());
+        assertEquals(Collections.singleton("s.b"),
+                starIns.getColumnLineages().get(1).getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 7. MERGE 无列名 INSERT VALUES 使用元数据还原列名并与 UPDATE 合并
+        SqlLineageResult merge = getParser().parseLineage(
+                "MERGE INTO dwd.users t USING ods.u s ON t.id = s.id " +
+                        "WHEN MATCHED THEN UPDATE SET name = s.name " +
+                        "WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.name, s.lv, s.sc)", metaEnv);
+        assertEquals(4, merge.getColumnLineages().size());
+        Set<String> mergeTargetCols = merge.getColumnLineages().stream()
+                .map(c -> c.getTargetColumn().getColumnName()).collect(Collectors.toSet());
+        assertEquals(new HashSet<>(Arrays.asList("id", "name", "level", "score")), mergeTargetCols);
+
+        // 8. 多表 JOIN USING 后再 JOIN 第三张表，USING 列不误归属到第三张表
+        SqlLineageResult usingRes = getParser().parseLineage(
+                "SELECT id, a.x, b.y FROM ods.a a JOIN ods.b b USING (id) JOIN ods.c c ON c.k = a.k");
+        assertEquals(new HashSet<>(Arrays.asList("ods.a.id", "ods.b.id")),
+                usingRes.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 9. 命名 WINDOW w AS (PARTITION BY ... ORDER BY ...) 窗口字段血缘不丢失
+        SqlLineageResult winRes = getParser().parseLineage(
+                "SELECT SUM(amt) OVER w AS s FROM ods.o WINDOW w AS (PARTITION BY uid ORDER BY dt)");
+        assertEquals(new HashSet<>(Arrays.asList("ods.o.amt", "ods.o.uid", "ods.o.dt")),
+                winRes.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 10. 复合表达式无别名时不误推断为内部列名
+        SqlLineageResult exprNameRes = getParser().parseLineage(
+                "SELECT o.amount * 2, SUM(o.pay_amt) FROM ods.orders o");
+        assertEquals("o.amount * 2", exprNameRes.getColumnLineages().get(0).getTargetColumn().getColumnName());
+        assertEquals("SUM(o.pay_amt)", exprNameRes.getColumnLineages().get(1).getTargetColumn().getColumnName());
+
+        // 11. INSERT ... ON CONFLICT (...) DO UPDATE SET ... 提取冲突更新分支字段血缘与条件
+        SqlLineageResult upsertRes = getParser().parseLineage(
+                "INSERT INTO dwd.users (id, score) SELECT id, delta FROM ods.u " +
+                        "ON CONFLICT (id) DO UPDATE SET score = dwd.users.score + EXCLUDED.score WHERE dwd.users.active = true");
+        assertEquals(new HashSet<>(Arrays.asList("ods.u.delta", "dwd.users.score")),
+                upsertRes.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+        assertEquals(Collections.singleton("dwd.users.active"),
+                upsertRes.getConditionColumnsByType(ConditionType.WHERE).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+    }
 }
