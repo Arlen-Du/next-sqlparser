@@ -351,5 +351,43 @@ public class HuaweiDwsSqlLineageTest {
         assertEquals(Collections.singleton("dwd.users.active"),
                 upsertRes.getConditionColumnsByType(ConditionType.WHERE).stream()
                         .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 12. 单表查询 HAVING / ORDER BY 引用 SELECT 别名不误解析为不存在的物理列
+        SqlLineageResult singleAliasRes = getParser().parseLineage(
+                "SELECT user_id, SUM(amount) AS total_amt FROM ods.orders GROUP BY user_id HAVING total_amt > 100 ORDER BY total_amt DESC");
+        assertEquals(Collections.singleton("ods.orders.amount"),
+                singleAliasRes.getConditionColumnsByType(ConditionType.HAVING).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+        assertEquals(Collections.singleton("ods.orders.amount"),
+                singleAliasRes.getConditionColumnsByType(ConditionType.ORDER_BY).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 13. 相关子查询无表前缀引用外层 CTE / 带元数据物理表列
+        SqlLineageResult corrRes = getParser().parseLineage(
+                "WITH outer_cte AS (SELECT uid, region FROM dim.users) " +
+                        "SELECT uid, (SELECT MAX(o.amt) FROM ods.orders o WHERE o.user_id = uid) AS max_amt FROM outer_cte");
+        assertEquals(new HashSet<>(Arrays.asList("ods.orders.user_id", "dim.users.uid")),
+                corrRes.getConditionColumnsByType(ConditionType.WHERE).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 14. 省略列名的 INSERT ... ON CONFLICT DO UPDATE 通过 MetadataProvider 匹配列与 EXCLUDED
+        SqlLineageResult metaUpsert = getParser().parseLineage(
+                "INSERT INTO dwd.users SELECT u_id, u_name, u_lv, u_sc FROM ods.u " +
+                        "ON CONFLICT (id) DO UPDATE SET score = dwd.users.score + EXCLUDED.score", metaEnv);
+        ColumnLineage scoreCol = metaUpsert.getColumnLineages().get(3);
+        assertEquals("dwd.users.score", scoreCol.getTargetColumn().getFullColumnName());
+        assertEquals(new HashSet<>(Arrays.asList("ods.u.u_sc", "dwd.users.score")),
+                scoreCol.getSourceColumns().stream().map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+        // 来源列的 TableInfo.operatorType 统一为 SELECT
+        assertTrue(scoreCol.getSourceColumns().stream().allMatch(c -> c.getTableInfo().getOperatorType() == OperatorType.SELECT));
+
+        // 15. 带标签美元符字符串 $tag$...$tag$、COUNT(ALL ...) 与 DISTINCT ON (...)
+        List<SqlLineageResult> taggedDollar = getParser().parseLineages(
+                "SELECT DISTINCT ON (dept_id) $body$x;y$body$ AS tag_s, COUNT(ALL emp_id) OVER (PARTITION BY dept_id) AS cnt FROM ods.emp; " +
+                        "SELECT 1 AS k;");
+        assertEquals(2, taggedDollar.size());
+        assertEquals(Collections.singleton("ods.emp.dept_id"),
+                taggedDollar.get(0).getConditionColumnsByType(ConditionType.GROUP_BY).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
     }
 }

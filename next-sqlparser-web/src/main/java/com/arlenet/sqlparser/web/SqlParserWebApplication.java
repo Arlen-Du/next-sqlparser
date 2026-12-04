@@ -39,7 +39,11 @@ public class SqlParserWebApplication {
         LineageApiHandler apiHandler = new LineageApiHandler();
         server.createContext("/api/", apiHandler);
         server.createContext("/", new StaticResourceHandler());
-        server.setExecutor(Executors.newFixedThreadPool(8));
+        server.setExecutor(Executors.newFixedThreadPool(8, r -> {
+            Thread t = new Thread(r, "sqlparser-http-worker");
+            t.setDaemon(true);
+            return t;
+        }));
         server.start();
         return server;
     }

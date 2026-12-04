@@ -209,7 +209,7 @@ queryPrimary
     ;
 
 querySpecification
-    : SELECT (ALL | DISTINCT (ON LPAREN expressionList RPAREN)?)?
+    : SELECT (ALL | DISTINCT (ON LPAREN distinctOnExprs=expressionList RPAREN)?)?
       selectItem (COMMA selectItem)*
       (INTO (TEMP | TEMPORARY | UNLOGGED)? TABLE? intoTarget=qualifiedName)?
       (FROM tableReferenceList)?
@@ -345,7 +345,7 @@ primaryExpression
     | EXISTS LPAREN query RPAREN                                                                             #existsExpr
     | ARRAY LBRACKET expressionList? RBRACKET                                                                #arrayConstructorExpr
     | ARRAY LPAREN query RPAREN                                                                              #arraySubqueryExpr
-    | functionName LPAREN (DISTINCT? expressionList? | ASTERISK)
+    | functionName LPAREN ((ALL | DISTINCT)? expressionList? | ASTERISK)
       (ORDER BY sortItem (COMMA sortItem)*)? RPAREN
       (FILTER LPAREN WHERE filterExpr=expression RPAREN)?
       (WITHIN GROUP LPAREN ORDER BY sortItem (COMMA sortItem)* RPAREN)?

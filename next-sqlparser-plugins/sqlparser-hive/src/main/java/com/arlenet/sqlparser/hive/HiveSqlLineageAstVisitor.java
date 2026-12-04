@@ -356,6 +356,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
             Set<ColumnInfo> cols = extractColumnsFromExpression(body.whereClause().searchCondition().expression(), scope);
             context.addCondition(ConditionType.WHERE, getOriginalText(body.whereClause().searchCondition()), cols);
         }
+        scope.setAllowOutputAlias(true);
         if (body.groupByClause() != null) {
             Set<ColumnInfo> cols = extractColumnsFromExpression(body.groupByClause(), scope);
             context.addCondition(ConditionType.GROUP_BY, getOriginalText(body.groupByClause()), cols);
@@ -379,6 +380,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
             }
         }
         if (ctx.orderByClause() != null) {
+            current.setAllowOutputAlias(true);
             Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.orderByClause(), current);
             context.addCondition(ConditionType.ORDER_BY, getOriginalText(ctx.orderByClause()), cols);
         }
@@ -403,6 +405,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
             Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.whereClause().searchCondition().expression(), specScope);
             context.addCondition(ConditionType.WHERE, getOriginalText(ctx.whereClause().searchCondition()), cols);
         }
+        specScope.setAllowOutputAlias(true);
         // 4. GROUP BY
         if (ctx.groupByClause() != null) {
             Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.groupByClause(), specScope);

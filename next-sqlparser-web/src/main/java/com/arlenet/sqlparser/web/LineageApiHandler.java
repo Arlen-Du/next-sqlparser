@@ -66,10 +66,10 @@ public class LineageApiHandler implements HttpHandler {
                 ParseRequest req = objectMapper.readValue(is, ParseRequest.class);
                 ParseResponse resp = parse(req);
                 writeJson(exchange, 200, resp);
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 ParseResponse err = ParseResponse.builder()
                         .success(false)
-                        .errorMessage("请求解析失败: " + e.getMessage())
+                        .errorMessage("请求解析失败: " + (t.getMessage() != null ? t.getMessage() : t.toString()))
                         .build();
                 writeJson(exchange, 400, err);
             }
@@ -116,13 +116,15 @@ public class LineageApiHandler implements HttpHandler {
             NextSqlParser parser = NextSqlParserFactory.getInstance(dbType);
             Environment env = buildEnvironment(dbType, req);
 
-            List<String> rawStatements = SqlSplitter.split(req.getSql());
+            boolean stdStrings = dbType == DatabaseType.HuaweiDWS || dbType == DatabaseType.Presto;
+            List<String> rawStatements = SqlSplitter.split(req.getSql(), stdStrings);
             List<SqlLineageResult> results = parser.parseLineages(req.getSql(), env);
+            List<String> alignedSqls = alignStatementSqls(rawStatements, results, parser, dbType, req);
 
             List<ParseResponse.StatementResultDto> stmtDtos = new ArrayList<>(results.size());
             for (int i = 0; i < results.size(); i++) {
                 SqlLineageResult res = results.get(i);
-                String stmtSql = i < rawStatements.size() ? rawStatements.get(i) : "";
+                String stmtSql = i < alignedSqls.size() ? alignedSqls.get(i) : "";
                 stmtDtos.add(ParseResponse.StatementResultDto.builder()
                         .index(i + 1)
                         .sql(stmtSql)
@@ -149,7 +151,7 @@ public class LineageApiHandler implements HttpHandler {
                     .errorLine(e.getLine() > 0 ? e.getLine() : null)
                     .errorColumn(e.getCharPositionInLine() >= 0 ? e.getCharPositionInLine() : null)
                     .build();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return ParseResponse.builder()
                     .success(false)
                     .engine(dbType.name())
@@ -157,6 +159,28 @@ public class LineageApiHandler implements HttpHandler {
                     .errorMessage(e.getMessage() != null ? e.getMessage() : e.toString())
                     .build();
         }
+    }
+
+    private List<String> alignStatementSqls(
+            List<String> rawStatements, List<SqlLineageResult> results,
+            NextSqlParser parser, DatabaseType dbType, ParseRequest req) {
+        if (rawStatements.size() == results.size()) {
+            return rawStatements;
+        }
+        // 当脚本包含 Spark / Hive 多路插入（单条 SQL 拆分为多个目标结果）时，逐条确定结果数以精准对齐原 SQL
+        List<String> aligned = new ArrayList<>(results.size());
+        Environment probeEnv = buildEnvironment(dbType, req);
+        for (String stmt : rawStatements) {
+            try {
+                int branchCount = Math.max(1, parser.parseLineages(stmt, probeEnv).size());
+                for (int k = 0; k < branchCount; k++) {
+                    aligned.add(stmt);
+                }
+            } catch (Exception ignored) {
+                aligned.add(stmt);
+            }
+        }
+        return aligned;
     }
 
     private Environment buildEnvironment(DatabaseType dbType, ParseRequest req) {

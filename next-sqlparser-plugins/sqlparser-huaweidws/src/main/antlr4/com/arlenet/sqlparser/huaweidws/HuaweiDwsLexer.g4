@@ -1,5 +1,29 @@
 lexer grammar HuaweiDwsLexer;
 
+@members {
+    private boolean consumeDollarString() {
+        String openTag = getText().toUpperCase(java.util.Locale.ROOT);
+        int tagLen = openTag.length();
+        while (_input.LA(1) != IntStream.EOF) {
+            boolean matched = true;
+            for (int k = 0; k < tagLen; k++) {
+                if (_input.LA(1 + k) != openTag.charAt(k)) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                for (int k = 0; k < tagLen; k++) {
+                    _input.consume();
+                }
+                return true;
+            }
+            _input.consume();
+        }
+        return false;
+    }
+}
+
 // Keywords (matched case-insensitively via UpperCaseCharStream)
 ACTION: 'ACTION';
 ADD: 'ADD';
@@ -289,7 +313,8 @@ STRING_LITERAL
     ;
 
 DOLLAR_STRING
-    : '$$' .*? '$$'
+    : '$' ( [A-Z_\u0080-\uFFFF] [A-Z0-9_\u0080-\uFFFF]* )? '$'
+      { if (!consumeDollarString()) throw new LexerNoViableAltException(this, _input, _tokenStartCharIndex, null); }
     ;
 
 DOUBLE_QUOTED_IDENTIFIER

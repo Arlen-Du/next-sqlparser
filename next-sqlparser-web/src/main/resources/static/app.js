@@ -894,10 +894,16 @@
                 });
             }
 
+            const colToTable = new Map();
+            (graph.nodes || []).forEach(n => {
+                (n.columns || []).forEach(c => colToTable.set(c.id, n.id));
+            });
             visited.forEach(cid => {
                 activeCols.add(cid);
-                const dotIdx = cid.lastIndexOf(".");
-                if (dotIdx > 0) activeTables.add(cid.substring(0, dotIdx));
+                const tid = colToTable.get(cid);
+                if (tid) {
+                    activeTables.add(tid);
+                }
             });
 
             el.inspectorTitle.textContent = `字段血缘链路: ${sel.id}`;

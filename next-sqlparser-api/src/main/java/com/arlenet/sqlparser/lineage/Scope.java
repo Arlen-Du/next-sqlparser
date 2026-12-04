@@ -3,6 +3,7 @@ package com.arlenet.sqlparser.lineage;
 import com.arlenet.sqlparser.api.MetadataProvider;
 import com.arlenet.sqlparser.data.ColumnInfo;
 import lombok.Getter;
+import lombok.Setter;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,6 +24,8 @@ public class Scope {
     private final List<RelationSource> relations = new ArrayList<>();
     private final List<OutputColumn> outputColumns = new ArrayList<>();
     private final Map<String, Set<ColumnInfo>> usingColumnMap = new LinkedHashMap<>();
+    @Setter
+    private boolean allowOutputAlias = false;
 
     public Scope(Scope parent) {
         this.parent = parent;
@@ -143,36 +146,90 @@ public class Scope {
             return resolved;
         }
 
-        // 3. 若当前查询只有一个非 LateralView 数据源，直接绑定到该数据源
+        // 3. 若处于 GROUP BY / HAVING / ORDER BY 阶段，优先匹配当前 SELECT 列表中已定义的列别名
+        if (allowOutputAlias) {
+            for (OutputColumn out : outputColumns) {
+                if (out.getName() != null && out.getName().equalsIgnoreCase(columnName)) {
+                    return new LinkedHashSet<>(out.getSourceColumns());
+                }
+            }
+        }
+
+        // 4. 在退化绑定到未知结构的当前表之前，先检查外层祖先 Scope 是否明确拥有该列（相关子查询引用外层 CTE/子查询或带元数据表）
+        if (parent != null) {
+            Set<ColumnInfo> ancestorExplicit = parent.resolveExplicitColumn(columnName, metadataProvider);
+            if (!ancestorExplicit.isEmpty()) {
+                return ancestorExplicit;
+            }
+        }
+
+        // 5. 收集当前未知完整列结构的主数据源（未注入元数据的物理表或含未展开 * 的子查询）
+        List<RelationSource> unknownSchemaRelations = new ArrayList<>();
         List<RelationSource> primaryRelations = new ArrayList<>();
         for (RelationSource rel : relations) {
             if (!(rel instanceof RelationSource.LateralViewSource)) {
                 primaryRelations.add(rel);
+                if (!rel.hasKnownSchema(metadataProvider)) {
+                    unknownSchemaRelations.add(rel);
+                }
             }
         }
-        if (primaryRelations.size() == 1) {
-            return primaryRelations.get(0).resolveColumn(columnName);
+        if (unknownSchemaRelations.size() == 1) {
+            return unknownSchemaRelations.get(0).resolveColumn(columnName);
         }
 
-        // 4. 若同一 SELECT 块中后面（或前面）定义了同名列别名（例如 GROUP BY / HAVING / ORDER BY 引用 SELECT 别名）
+        // 6. 检查当前 SELECT 输出列别名兜底
         for (OutputColumn out : outputColumns) {
             if (out.getName() != null && out.getName().equalsIgnoreCase(columnName)) {
                 return new LinkedHashSet<>(out.getSourceColumns());
             }
         }
 
-        // 5. 多表关联但未写表前缀且无 Metadata 时：优先尝试在子查询中匹配，否则关联到未知归属的所有候选物理表
-        Set<ColumnInfo> fallback = new LinkedHashSet<>();
-        for (RelationSource rel : primaryRelations) {
-            fallback.addAll(rel.resolveColumn(columnName));
-        }
-        if (!fallback.isEmpty()) {
-            return fallback;
+        // 7. 多表未知结构时关联到所有未知结构的候选数据源
+        if (!unknownSchemaRelations.isEmpty()) {
+            Set<ColumnInfo> fallback = new LinkedHashSet<>();
+            for (RelationSource rel : unknownSchemaRelations) {
+                fallback.addAll(rel.resolveColumn(columnName));
+            }
+            if (!fallback.isEmpty()) {
+                return fallback;
+            }
         }
 
-        // 6. 向上层父 Scope 查找（相关子查询 Correlated Subquery）
+        // 8. 当前查询块所有表均已知列结构且不含该列（或无 FROM 表）：向上层父 Scope 查找（相关子查询 Correlated Subquery）
         if (parent != null) {
             return parent.resolveColumn(null, columnName, metadataProvider);
+        }
+
+        // 9. 顶层查询兜底（容忍元数据不完整场景）
+        Set<ColumnInfo> rootFallback = new LinkedHashSet<>();
+        for (RelationSource rel : primaryRelations) {
+            rootFallback.addAll(rel.resolveColumn(columnName));
+        }
+        return rootFallback;
+    }
+
+    private Set<ColumnInfo> resolveExplicitColumn(String columnName, MetadataProvider metadataProvider) {
+        for (RelationSource rel : relations) {
+            if (rel instanceof RelationSource.LateralViewSource && rel.hasColumn(columnName, metadataProvider)) {
+                return rel.resolveColumn(columnName);
+            }
+        }
+        Set<ColumnInfo> usingResolved = usingColumnMap.get(columnName.toLowerCase(Locale.ROOT));
+        if (usingResolved != null && !usingResolved.isEmpty()) {
+            return new LinkedHashSet<>(usingResolved);
+        }
+        Set<ColumnInfo> matched = new LinkedHashSet<>();
+        for (RelationSource rel : relations) {
+            if (rel.hasColumn(columnName, metadataProvider)) {
+                matched.addAll(rel.resolveColumn(columnName));
+            }
+        }
+        if (!matched.isEmpty()) {
+            return matched;
+        }
+        if (parent != null) {
+            return parent.resolveExplicitColumn(columnName, metadataProvider);
         }
         return new LinkedHashSet<>();
     }

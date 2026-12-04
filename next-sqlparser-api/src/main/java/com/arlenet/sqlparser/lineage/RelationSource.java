@@ -3,6 +3,7 @@ package com.arlenet.sqlparser.lineage;
 import com.arlenet.sqlparser.api.MetadataProvider;
 import com.arlenet.sqlparser.data.ColumnInfo;
 import com.arlenet.sqlparser.data.TableInfo;
+import com.arlenet.sqlparser.enums.OperatorType;
 import lombok.Getter;
 
 import java.util.ArrayList;
@@ -20,6 +21,10 @@ public interface RelationSource {
      * 数据源别名或表名
      */
     String getAlias();
+
+    default boolean hasKnownSchema(MetadataProvider metadataProvider) {
+        return false;
+    }
 
     /**
      * 判断该数据源是否明确包含指定列名（用于无表前缀字段消歧）
@@ -50,6 +55,16 @@ public interface RelationSource {
         }
 
         @Override
+        public boolean hasKnownSchema(MetadataProvider metadataProvider) {
+            if (metadataProvider == null) {
+                return false;
+            }
+            List<String> cols = metadataProvider.getTableColumns(
+                    tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable());
+            return cols != null && !cols.isEmpty();
+        }
+
+        @Override
         public boolean hasColumn(String columnName, MetadataProvider metadataProvider) {
             if (metadataProvider == null) {
                 return false;
@@ -70,7 +85,7 @@ public interface RelationSource {
         public Set<ColumnInfo> resolveColumn(String columnName) {
             Set<ColumnInfo> set = new LinkedHashSet<>();
             set.add(new ColumnInfo(
-                    new TableInfo(tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable(), tableInfo.getOperatorType()),
+                    new TableInfo(tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable(), OperatorType.SELECT),
                     columnName));
             return set;
         }
@@ -118,6 +133,19 @@ public interface RelationSource {
             this.subqueryScope = subqueryScope;
             this.alias = alias;
             this.columnAliases = columnAliases != null ? columnAliases : Collections.emptyList();
+        }
+
+        @Override
+        public boolean hasKnownSchema(MetadataProvider metadataProvider) {
+            if (!columnAliases.isEmpty()) {
+                return true;
+            }
+            for (OutputColumn out : subqueryScope.getOutputColumns()) {
+                if ("*".equals(out.getName())) {
+                    return false;
+                }
+            }
+            return !subqueryScope.getOutputColumns().isEmpty();
         }
 
         @Override
@@ -206,6 +234,11 @@ public interface RelationSource {
         @Override
         public String getAlias() {
             return tableAlias;
+        }
+
+        @Override
+        public boolean hasKnownSchema(MetadataProvider metadataProvider) {
+            return true;
         }
 
         @Override

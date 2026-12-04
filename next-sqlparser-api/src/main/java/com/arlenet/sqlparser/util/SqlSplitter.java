@@ -35,6 +35,7 @@ public final class SqlSplitter {
         boolean inBacktick = false;
         boolean inLineComment = false;
         boolean inBlockComment = false;
+        boolean hasEffectiveToken = false;
         String dollarQuoteTag = null;
 
         for (int i = 0; i < len; i++) {
@@ -128,6 +129,7 @@ public final class SqlSplitter {
             if (c == '$') {
                 String tag = matchDollarQuoteTag(sqlScript, i);
                 if (tag != null) {
+                    hasEffectiveToken = true;
                     dollarQuoteTag = tag;
                     current.append(tag);
                     i += tag.length() - 1;
@@ -137,6 +139,7 @@ public final class SqlSplitter {
 
             // 检测引号/反引号开始
             if (c == '\'') {
+                hasEffectiveToken = true;
                 inSingleQuote = true;
                 boolean isEscapePrefix = i > 0
                         && (sqlScript.charAt(i - 1) == 'e' || sqlScript.charAt(i - 1) == 'E')
@@ -146,11 +149,13 @@ public final class SqlSplitter {
                 continue;
             }
             if (c == '"') {
+                hasEffectiveToken = true;
                 inDoubleQuote = true;
                 current.append(c);
                 continue;
             }
             if (c == '`') {
+                hasEffectiveToken = true;
                 inBacktick = true;
                 current.append(c);
                 continue;
@@ -159,18 +164,22 @@ public final class SqlSplitter {
             // 语句分隔符
             if (c == ';') {
                 String stmt = current.toString().trim();
-                if (!stmt.isEmpty() && !isOnlyComments(stmt)) {
+                if (!stmt.isEmpty() && hasEffectiveToken) {
                     statements.add(stmt);
                 }
                 current.setLength(0);
+                hasEffectiveToken = false;
                 continue;
             }
 
+            if (!Character.isWhitespace(c)) {
+                hasEffectiveToken = true;
+            }
             current.append(c);
         }
 
         String tail = current.toString().trim();
-        if (!tail.isEmpty() && !isOnlyComments(tail)) {
+        if (!tail.isEmpty() && hasEffectiveToken) {
             statements.add(tail);
         }
         return statements;
@@ -204,12 +213,5 @@ public final class SqlSplitter {
 
     private static boolean isIdentChar(char c) {
         return Character.isLetterOrDigit(c) || c == '_';
-    }
-
-    private static boolean isOnlyComments(String stmt) {
-        String stripped = stmt.replaceAll("(?s)/\\*.*?\\*/", "")
-                .replaceAll("(?m)--.*?$", "")
-                .trim();
-        return stripped.isEmpty();
     }
 }

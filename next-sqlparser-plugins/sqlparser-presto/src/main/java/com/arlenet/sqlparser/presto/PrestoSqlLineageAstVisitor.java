@@ -210,6 +210,7 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
         }
         Scope bodyScope = analyzeQueryBody(query.getQueryBody(), queryScope);
         if (query.getOrderBy().isPresent()) {
+            bodyScope.setAllowOutputAlias(true);
             processOrderBy(query.getOrderBy().get(), bodyScope);
         }
         return bodyScope;
@@ -329,6 +330,7 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
             Set<ColumnInfo> cols = extractColumnsFromExpression(where, specScope);
             context.addCondition(ConditionType.WHERE, formatExpr(where), cols);
         }
+        specScope.setAllowOutputAlias(true);
         // 4. 解析 GROUP BY
         if (spec.getGroupBy().isPresent()) {
             GroupBy groupBy = spec.getGroupBy().get();

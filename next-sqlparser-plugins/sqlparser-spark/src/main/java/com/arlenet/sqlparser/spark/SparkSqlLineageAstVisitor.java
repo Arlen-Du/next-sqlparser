@@ -334,6 +334,7 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
         }
         Scope termScope = analyzeQueryTerm(ctx.queryTerm(), queryScope);
         if (ctx.queryOrganization() != null) {
+            termScope.setAllowOutputAlias(true);
             processQueryOrganization(ctx.queryOrganization(), termScope);
         }
         return termScope;
@@ -416,6 +417,7 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
                 Set<ColumnInfo> cols = extractColumnsFromExpression(reg.whereClause().booleanExpression(), specScope);
                 context.addCondition(ConditionType.WHERE, getOriginalText(reg.whereClause().booleanExpression()), cols);
             }
+            specScope.setAllowOutputAlias(true);
             // 5. 解析 GROUP BY 聚合条件
             if (reg.aggregationClause() != null) {
                 processAggregationClause(reg.aggregationClause(), specScope);
@@ -442,6 +444,7 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
             Set<ColumnInfo> cols = extractColumnsFromExpression(body.whereClause().booleanExpression(), scope);
             context.addCondition(ConditionType.WHERE, getOriginalText(body.whereClause().booleanExpression()), cols);
         }
+        scope.setAllowOutputAlias(true);
         if (body.aggregationClause() != null) {
             processAggregationClause(body.aggregationClause(), scope);
         }

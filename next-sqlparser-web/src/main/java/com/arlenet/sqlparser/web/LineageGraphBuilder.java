@@ -79,7 +79,7 @@ public final class LineageGraphBuilder {
                 } else if (res.getColumnLineages() != null && !res.getColumnLineages().isEmpty()) {
                     // 纯 SELECT 查询，目标表为虚拟 RESULT
                     TableInfo resultTable = new TableInfo(null, null, "RESULT", OperatorType.SELECT);
-                    NodeAccumulator targetAcc = getOrCreateNode(nodeMap, resultTable);
+                    NodeAccumulator targetAcc = getOrCreateVirtualResultNode(nodeMap, resultTable);
                     targetId = targetAcc.id;
                     everTarget.add(targetId);
                 } else {
@@ -109,10 +109,17 @@ public final class LineageGraphBuilder {
                         continue;
                     }
                     ColumnInfo tgtCol = cl.getTargetColumn();
+                    boolean isPureSelectResult = (res.getTableLineage() == null || res.getTableLineage().getTargetTable() == null)
+                            && (tgtCol.getTableInfo() == null
+                            || (tgtCol.getTableInfo().getCatalog() == null
+                            && tgtCol.getTableInfo().getDatabase() == null
+                            && "RESULT".equals(tgtCol.getTableInfo().getTable())));
                     TableInfo tgtTable = tgtCol.getTableInfo() != null
                             ? tgtCol.getTableInfo()
                             : new TableInfo(null, null, "RESULT", OperatorType.SELECT);
-                    NodeAccumulator tgtAcc = getOrCreateNode(nodeMap, tgtTable);
+                    NodeAccumulator tgtAcc = isPureSelectResult
+                            ? getOrCreateVirtualResultNode(nodeMap, tgtTable)
+                            : getOrCreateNode(nodeMap, tgtTable);
                     String tgtColName = safeColName(tgtCol.getColumnName());
                     tgtAcc.ensureColumn(tgtColName);
                     everTarget.add(tgtAcc.id);
@@ -182,7 +189,7 @@ public final class LineageGraphBuilder {
         List<GraphData.TableNode> nodes = new ArrayList<>(nodeMap.size());
         for (NodeAccumulator acc : nodeMap.values()) {
             String role;
-            if ("RESULT".equals(acc.id)) {
+            if (acc.virtualResult) {
                 role = "RESULT";
             } else if (everView.contains(acc.id)) {
                 role = "VIEW";
@@ -245,7 +252,13 @@ public final class LineageGraphBuilder {
         String id = tableInfo.getFullTableName();
         String key = id.toLowerCase(Locale.ROOT);
         return map.computeIfAbsent(key, k -> new NodeAccumulator(
-                key, id, tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable()));
+                key, id, tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable(), false));
+    }
+
+    private static NodeAccumulator getOrCreateVirtualResultNode(Map<String, NodeAccumulator> map, TableInfo tableInfo) {
+        String key = "__virtual_result__";
+        return map.computeIfAbsent(key, k -> new NodeAccumulator(
+                "result", "RESULT", null, null, "RESULT", true));
     }
 
     private static String normalizeId(String id) {
@@ -262,15 +275,17 @@ public final class LineageGraphBuilder {
         final String catalog;
         final String database;
         final String table;
+        final boolean virtualResult;
         final Set<String> operatorTypes = new LinkedHashSet<>();
         final Map<String, GraphData.ColumnNode> columns = new LinkedHashMap<>();
 
-        NodeAccumulator(String id, String label, String catalog, String database, String table) {
+        NodeAccumulator(String id, String label, String catalog, String database, String table, boolean virtualResult) {
             this.id = id;
             this.label = label;
             this.catalog = catalog;
             this.database = database;
             this.table = table;
+            this.virtualResult = virtualResult;
         }
 
         GraphData.ColumnNode ensureColumn(String colName) {

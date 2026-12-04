@@ -122,10 +122,33 @@ public class LineageWebServerTest {
         assertTrue(caseResp.getMergedGraph().getColumnEdges().stream()
                 .anyMatch(e -> "dws.mid_a.id".equals(e.getSourceId())
                         && "ads.final_b.id".equals(e.getTargetId())));
+
+        // 纯 SELECT 查询的虚拟结果节点 role 应为 RESULT（而非 TARGET）
+        ParseRequest selectReq = new ParseRequest();
+        selectReq.setEngine("HuaweiDWS");
+        selectReq.setSql("SELECT id, amount * 2 FROM ods.orders");
+        ParseResponse selectResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(selectReq)), ParseResponse.class);
+        assertTrue(selectResp.isSuccess());
+        assertTrue(selectResp.getMergedGraph().getNodes().stream()
+                .anyMatch(n -> "RESULT".equals(n.getRole())));
+
+        // Spark 多路插入 + 后续语句：语句 SQL 文本对齐不串位
+        ParseRequest multiInsReq = new ParseRequest();
+        multiInsReq.setEngine("Spark");
+        multiInsReq.setSql("FROM ods.src s INSERT INTO dws.a SELECT s.x INSERT INTO dws.b SELECT s.y;\n" +
+                "INSERT INTO ads.c SELECT x FROM dws.a;");
+        ParseResponse multiInsResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(multiInsReq)), ParseResponse.class);
+        assertTrue(multiInsResp.isSuccess());
+        assertEquals(3, multiInsResp.getStatements().size());
+        assertTrue(multiInsResp.getStatements().get(0).getSql().startsWith("FROM ods.src"));
+        assertTrue(multiInsResp.getStatements().get(1).getSql().startsWith("FROM ods.src"));
+        assertTrue(multiInsResp.getStatements().get(2).getSql().startsWith("INSERT INTO ads.c"));
     }
 
     private String httpGet(String urlStr) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(5000);
         conn.setRequestMethod("GET");
         assertEquals(200, conn.getResponseCode());
         try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -135,6 +158,8 @@ public class LineageWebServerTest {
 
     private String httpPost(String urlStr, String body) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(5000);
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");

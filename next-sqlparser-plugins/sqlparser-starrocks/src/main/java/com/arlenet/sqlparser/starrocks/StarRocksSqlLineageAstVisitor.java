@@ -214,6 +214,7 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
     private Scope analyzeQueryNoWith(StarRocksParser.QueryNoWithContext ctx, Scope parentScope) {
         Scope primaryScope = analyzeQueryPrimary(ctx.queryPrimary(), parentScope);
         if (ctx.sortItem() != null && !ctx.sortItem().isEmpty()) {
+            primaryScope.setAllowOutputAlias(true);
             Set<ColumnInfo> orderCols = new LinkedHashSet<>();
             List<String> exprTexts = new ArrayList<>();
             for (StarRocksParser.SortItemContext item : ctx.sortItem()) {
@@ -296,6 +297,7 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
             Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.where, specScope);
             context.addCondition(ConditionType.WHERE, getOriginalText(ctx.where), cols);
         }
+        specScope.setAllowOutputAlias(true);
         // 4. GROUP BY
         if (ctx.groupingElement() != null) {
             Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.groupingElement(), specScope);
