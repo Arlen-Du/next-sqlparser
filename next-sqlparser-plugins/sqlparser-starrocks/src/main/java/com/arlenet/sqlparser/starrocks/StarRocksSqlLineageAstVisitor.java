@@ -219,8 +219,13 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
             List<String> exprTexts = new ArrayList<>();
             for (StarRocksParser.SortItemContext item : ctx.sortItem()) {
                 if (item.expression() != null) {
-                    orderCols.addAll(extractColumnsFromExpression(item.expression(), primaryScope));
-                    exprTexts.add(getOriginalText(item.expression()));
+                    String text = getOriginalText(item.expression()).trim();
+                    if (text.matches("\\d+")) {
+                        orderCols.addAll(primaryScope.resolveOrdinal(Integer.parseInt(text)));
+                    } else {
+                        orderCols.addAll(extractColumnsFromExpression(item.expression(), primaryScope));
+                    }
+                    exprTexts.add(text);
                 }
             }
             context.addCondition(ConditionType.ORDER_BY, String.join(", ", exprTexts), orderCols);
@@ -300,8 +305,14 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
         specScope.setAllowOutputAlias(true);
         // 4. GROUP BY
         if (ctx.groupingElement() != null) {
-            Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.groupingElement(), specScope);
-            context.addCondition(ConditionType.GROUP_BY, getOriginalText(ctx.groupingElement()), cols);
+            String text = getOriginalText(ctx.groupingElement()).trim();
+            Set<ColumnInfo> cols;
+            if (text.matches("\\d+")) {
+                cols = specScope.resolveOrdinal(Integer.parseInt(text));
+            } else {
+                cols = extractColumnsFromExpression(ctx.groupingElement(), specScope);
+            }
+            context.addCondition(ConditionType.GROUP_BY, text, cols);
         }
         // 5. HAVING
         if (ctx.having != null) {
@@ -401,6 +412,9 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
             Scope cteScope = scope.findCte(fullName);
             if (cteScope == null && parts.size() == 1) {
                 cteScope = scope.findCte(parts.get(0));
+            }
+            if (cteScope == null) {
+                cteScope = context.findSessionView(parts);
             }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
@@ -519,9 +533,13 @@ public class StarRocksSqlLineageAstVisitor extends StarRocksBaseVisitor<Void> {
 
             @Override
             public Void visitExists(StarRocksParser.ExistsContext ctx) {
+                int condStart = context.getConditionColumns().size();
                 Scope subScope = analyzeQueryRelation(ctx.queryRelation(), scope);
                 for (OutputColumn out : subScope.getOutputColumns()) {
                     result.addAll(out.getSourceColumns());
+                }
+                for (int i = condStart; i < context.getConditionColumns().size(); i++) {
+                    result.addAll(context.getConditionColumns().get(i).getColumns());
                 }
                 return null;
             }

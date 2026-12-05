@@ -82,7 +82,7 @@ public class LineageWebServerTest {
         String respJson = httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(req));
         ParseResponse resp = MAPPER.readValue(respJson, ParseResponse.class);
 
-        assertTrue(resp.isSuccess());
+        assertTrue(resp.isSuccess(), resp.getErrorMessage());
         assertEquals("HuaweiDWS", resp.getEngine());
         assertEquals(3, resp.getStatements().size());
 
@@ -104,7 +104,7 @@ public class LineageWebServerTest {
         req.setSql("INSERT INTO dws.users_bak SELECT * FROM users");
 
         ParseResponse resp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(req)), ParseResponse.class);
-        assertTrue(resp.isSuccess());
+        assertTrue(resp.isSuccess(), resp.getErrorMessage());
         assertEquals(2, resp.getMergedGraph().getColumnEdges().size());
 
         ParseRequest badReq = new ParseRequest();
@@ -143,7 +143,7 @@ public class LineageWebServerTest {
         multiInsReq.setSql("FROM ods.src s INSERT INTO dws.a SELECT s.x INSERT INTO dws.b SELECT s.y;\n" +
                 "INSERT INTO ads.c SELECT x FROM dws.a;");
         ParseResponse multiInsResp = MAPPER.readValue(httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(multiInsReq)), ParseResponse.class);
-        assertTrue(multiInsResp.isSuccess());
+        assertTrue(multiInsResp.isSuccess(), multiInsResp.getErrorMessage());
         assertEquals(3, multiInsResp.getStatements().size());
         assertTrue(multiInsResp.getStatements().get(0).getSql().startsWith("FROM ods.src"));
         assertTrue(multiInsResp.getStatements().get(1).getSql().startsWith("FROM ods.src"));

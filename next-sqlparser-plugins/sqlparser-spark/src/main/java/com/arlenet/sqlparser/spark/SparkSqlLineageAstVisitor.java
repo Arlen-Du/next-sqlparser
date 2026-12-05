@@ -554,13 +554,16 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
             if (cteScope == null && parts.size() == 1) {
                 cteScope = scope.findCte(parts.get(0));
             }
+            if (cteScope == null) {
+                cteScope = context.findSessionView(parts);
+            }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
                         cteScope, alias != null ? alias : parts.get(parts.size() - 1), colAliases);
             }
         }
         TableInfo tableInfo = registerTableFromParts(parts, alias, OperatorType.SELECT);
-        return new RelationSource.PhysicalTableSource(tableInfo, alias);
+        return new RelationSource.PhysicalTableSource(tableInfo, alias, colAliases);
     }
 
     private void processLateralView(SqlBaseParser.LateralViewContext lv, Scope scope) {
@@ -634,7 +637,12 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
         Set<ColumnInfo> cols = new LinkedHashSet<>();
         if (aggCtx.groupingExpressions != null) {
             for (SqlBaseParser.ExpressionContext expr : aggCtx.groupingExpressions) {
-                cols.addAll(extractColumnsFromExpression(expr, scope));
+                String text = getOriginalText(expr).trim();
+                if (text.matches("\\d+")) {
+                    cols.addAll(scope.resolveOrdinal(Integer.parseInt(text)));
+                } else {
+                    cols.addAll(extractColumnsFromExpression(expr, scope));
+                }
             }
         }
         if (aggCtx.groupingExpressionsWithGroupingAnalytics != null) {
@@ -649,7 +657,12 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
         if (orgCtx.order != null && !orgCtx.order.isEmpty()) {
             Set<ColumnInfo> cols = new LinkedHashSet<>();
             for (SqlBaseParser.SortItemContext sortItem : orgCtx.order) {
-                cols.addAll(extractColumnsFromExpression(sortItem.expression(), scope));
+                String text = getOriginalText(sortItem.expression()).trim();
+                if (text.matches("\\d+")) {
+                    cols.addAll(scope.resolveOrdinal(Integer.parseInt(text)));
+                } else {
+                    cols.addAll(extractColumnsFromExpression(sortItem.expression(), scope));
+                }
             }
             String exprText = orgCtx.order.stream().map(this::getOriginalText).collect(Collectors.joining(", "));
             context.addCondition(ConditionType.ORDER_BY, exprText, cols);
@@ -764,9 +777,13 @@ public class SparkSqlLineageAstVisitor extends SqlBaseParserBaseVisitor<Void> {
 
             @Override
             public Void visitExists(SqlBaseParser.ExistsContext ctx) {
+                int condStart = context.getConditionColumns().size();
                 Scope subScope = analyzeQuery(ctx.query(), scope);
                 for (OutputColumn out : subScope.getOutputColumns()) {
                     result.addAll(out.getSourceColumns());
+                }
+                for (int i = condStart; i < context.getConditionColumns().size(); i++) {
+                    result.addAll(context.getConditionColumns().get(i).getColumns());
                 }
                 return null;
             }

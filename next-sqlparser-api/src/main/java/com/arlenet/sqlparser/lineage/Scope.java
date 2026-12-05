@@ -33,9 +33,7 @@ public class Scope {
 
     public Scope(Scope parent, Map<String, Scope> initialCtes) {
         this.parent = parent;
-        if (initialCtes != null) {
-            this.cteMap.putAll(initialCtes);
-        }
+        // 会话视图通过 LineageContext.findSessionView 按库/目录精确解析，避免跨库短名覆盖
     }
 
     public void registerCte(String name, Scope cteScope) {
@@ -104,6 +102,17 @@ public class Scope {
     }
 
     /**
+     * 解析 GROUP BY 1 / ORDER BY 2 等按位置序号引用的 SELECT 输出列
+     */
+    public Set<ColumnInfo> resolveOrdinal(int oneBasedIndex) {
+        int idx = oneBasedIndex - 1;
+        if (idx >= 0 && idx < outputColumns.size()) {
+            return new LinkedHashSet<>(outputColumns.get(idx).getSourceColumns());
+        }
+        return new LinkedHashSet<>();
+    }
+
+    /**
      * 解析字段引用（支持带表前缀 qualifier.columnName 或无前缀 columnName）
      */
     public Set<ColumnInfo> resolveColumn(String qualifier, String columnName, MetadataProvider metadataProvider) {
@@ -113,7 +122,7 @@ public class Scope {
         if (qualifier != null && !qualifier.isEmpty()) {
             RelationSource rel = findRelation(qualifier);
             if (rel != null) {
-                return rel.resolveColumn(columnName);
+                return rel.resolveColumn(columnName, metadataProvider);
             }
             return new LinkedHashSet<>();
         }
@@ -121,7 +130,7 @@ public class Scope {
         // 1. 优先检查是否有 LateralView 虚拟列匹配
         for (RelationSource rel : relations) {
             if (rel instanceof RelationSource.LateralViewSource && rel.hasColumn(columnName, metadataProvider)) {
-                return rel.resolveColumn(columnName);
+                return rel.resolveColumn(columnName, metadataProvider);
             }
         }
 
@@ -141,7 +150,7 @@ public class Scope {
         if (!matchedRelations.isEmpty()) {
             Set<ColumnInfo> resolved = new LinkedHashSet<>();
             for (RelationSource rel : matchedRelations) {
-                resolved.addAll(rel.resolveColumn(columnName));
+                resolved.addAll(rel.resolveColumn(columnName, metadataProvider));
             }
             return resolved;
         }
@@ -175,7 +184,7 @@ public class Scope {
             }
         }
         if (unknownSchemaRelations.size() == 1) {
-            return unknownSchemaRelations.get(0).resolveColumn(columnName);
+            return unknownSchemaRelations.get(0).resolveColumn(columnName, metadataProvider);
         }
 
         // 6. 检查当前 SELECT 输出列别名兜底
@@ -189,7 +198,7 @@ public class Scope {
         if (!unknownSchemaRelations.isEmpty()) {
             Set<ColumnInfo> fallback = new LinkedHashSet<>();
             for (RelationSource rel : unknownSchemaRelations) {
-                fallback.addAll(rel.resolveColumn(columnName));
+                fallback.addAll(rel.resolveColumn(columnName, metadataProvider));
             }
             if (!fallback.isEmpty()) {
                 return fallback;
@@ -204,7 +213,7 @@ public class Scope {
         // 9. 顶层查询兜底（容忍元数据不完整场景）
         Set<ColumnInfo> rootFallback = new LinkedHashSet<>();
         for (RelationSource rel : primaryRelations) {
-            rootFallback.addAll(rel.resolveColumn(columnName));
+            rootFallback.addAll(rel.resolveColumn(columnName, metadataProvider));
         }
         return rootFallback;
     }

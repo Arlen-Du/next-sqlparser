@@ -477,8 +477,13 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
             List<String> exprTexts = new ArrayList<>();
             for (HuaweiDwsParser.SortItemContext item : ctx.sortItem()) {
                 if (item.expression() != null) {
-                    orderCols.addAll(extractColumnsFromExpression(item.expression(), termScope));
-                    exprTexts.add(getOriginalText(item.expression()));
+                    String text = getOriginalText(item.expression()).trim();
+                    if (text.matches("\\d+")) {
+                        orderCols.addAll(termScope.resolveOrdinal(Integer.parseInt(text)));
+                    } else {
+                        orderCols.addAll(extractColumnsFromExpression(item.expression(), termScope));
+                    }
+                    exprTexts.add(text);
                 }
             }
             context.addCondition(ConditionType.ORDER_BY, String.join(", ", exprTexts), orderCols);
@@ -607,8 +612,13 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
                 Set<ColumnInfo> groupCols = new LinkedHashSet<>();
                 List<String> exprTexts = new ArrayList<>();
                 for (HuaweiDwsParser.GroupingElementContext ge : ctx.groupingElement()) {
-                    groupCols.addAll(extractColumnsFromExpression(ge, specScope));
-                    exprTexts.add(getOriginalText(ge));
+                    String text = getOriginalText(ge).trim();
+                    if (text.matches("\\d+")) {
+                        groupCols.addAll(specScope.resolveOrdinal(Integer.parseInt(text)));
+                    } else {
+                        groupCols.addAll(extractColumnsFromExpression(ge, specScope));
+                    }
+                    exprTexts.add(text);
                 }
                 context.addCondition(ConditionType.GROUP_BY, String.join(", ", exprTexts), groupCols);
             }
@@ -721,13 +731,16 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
             if (cteScope == null && parts.size() == 1) {
                 cteScope = scope.findCte(parts.get(0));
             }
+            if (cteScope == null) {
+                cteScope = context.findSessionView(parts);
+            }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
                         cteScope, alias != null ? alias : parts.get(parts.size() - 1), colAliases);
             }
         }
         TableInfo tableInfo = registerTableFromParts(parts, alias, OperatorType.SELECT);
-        return new RelationSource.PhysicalTableSource(tableInfo, alias);
+        return new RelationSource.PhysicalTableSource(tableInfo, alias, colAliases);
     }
 
     // ===================== Expression Column Extraction =====================
@@ -868,9 +881,13 @@ public class HuaweiDwsSqlLineageAstVisitor extends HuaweiDwsParserBaseVisitor<Vo
 
             @Override
             public Void visitExistsExpr(HuaweiDwsParser.ExistsExprContext ctx) {
+                int condStart = context.getConditionColumns().size();
                 Scope subScope = analyzeQuery(ctx.query(), scope);
                 for (OutputColumn out : subScope.getOutputColumns()) {
                     result.addAll(out.getSourceColumns());
+                }
+                for (int i = condStart; i < context.getConditionColumns().size(); i++) {
+                    result.addAll(context.getConditionColumns().get(i).getColumns());
                 }
                 return null;
             }

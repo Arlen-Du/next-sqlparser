@@ -12,6 +12,7 @@ import com.arlenet.sqlparser.lineage.Scope;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -358,7 +359,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
         }
         scope.setAllowOutputAlias(true);
         if (body.groupByClause() != null) {
-            Set<ColumnInfo> cols = extractColumnsFromExpression(body.groupByClause(), scope);
+            Set<ColumnInfo> cols = extractGroupByColumns(body.groupByClause(), scope);
             context.addCondition(ConditionType.GROUP_BY, getOriginalText(body.groupByClause()), cols);
         }
         if (body.havingClause() != null) {
@@ -366,7 +367,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
             context.addCondition(ConditionType.HAVING, getOriginalText(body.havingClause().havingCondition()), cols);
         }
         if (body.orderByClause() != null) {
-            Set<ColumnInfo> cols = extractColumnsFromExpression(body.orderByClause(), scope);
+            Set<ColumnInfo> cols = extractOrderByColumns(body.orderByClause(), scope);
             context.addCondition(ConditionType.ORDER_BY, getOriginalText(body.orderByClause()), cols);
         }
     }
@@ -381,7 +382,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
         }
         if (ctx.orderByClause() != null) {
             current.setAllowOutputAlias(true);
-            Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.orderByClause(), current);
+            Set<ColumnInfo> cols = extractOrderByColumns(ctx.orderByClause(), current);
             context.addCondition(ConditionType.ORDER_BY, getOriginalText(ctx.orderByClause()), cols);
         }
         return current;
@@ -408,7 +409,7 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
         specScope.setAllowOutputAlias(true);
         // 4. GROUP BY
         if (ctx.groupByClause() != null) {
-            Set<ColumnInfo> cols = extractColumnsFromExpression(ctx.groupByClause(), specScope);
+            Set<ColumnInfo> cols = extractGroupByColumns(ctx.groupByClause(), specScope);
             context.addCondition(ConditionType.GROUP_BY, getOriginalText(ctx.groupByClause()), cols);
         }
         // 5. HAVING
@@ -461,24 +462,22 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
 
     private void processJoinSource(HiveParser.JoinSourceContext joinSource, Scope scope) {
         int beforeLeft = scope.getRelations().size();
-        if (joinSource.atomjoinSource() != null) {
-            processAtomJoinSource(joinSource.atomjoinSource(), scope);
+        if (joinSource.children == null) {
+            return;
         }
-        if (joinSource.joinSourcePart() != null) {
-            for (HiveParser.JoinSourcePartContext part : joinSource.joinSourcePart()) {
-                processJoinSourcePart(part, scope);
-            }
-        }
-        int afterRight = scope.getRelations().size();
-        if (joinSource.expression() != null) {
-            for (HiveParser.ExpressionContext onExpr : joinSource.expression()) {
+        for (ParseTree child : joinSource.children) {
+            if (child instanceof HiveParser.AtomjoinSourceContext) {
+                processAtomJoinSource((HiveParser.AtomjoinSourceContext) child, scope);
+            } else if (child instanceof HiveParser.JoinSourcePartContext) {
+                processJoinSourcePart((HiveParser.JoinSourcePartContext) child, scope);
+            } else if (child instanceof HiveParser.ExpressionContext) {
+                HiveParser.ExpressionContext onExpr = (HiveParser.ExpressionContext) child;
                 Set<ColumnInfo> cols = extractColumnsFromExpression(onExpr, scope);
                 context.addCondition(ConditionType.JOIN_ON, getOriginalText(onExpr), cols);
-            }
-        }
-        if (joinSource.columnParenthesesList() != null) {
-            List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
-            for (HiveParser.ColumnParenthesesListContext usingList : joinSource.columnParenthesesList()) {
+            } else if (child instanceof HiveParser.ColumnParenthesesListContext) {
+                HiveParser.ColumnParenthesesListContext usingList = (HiveParser.ColumnParenthesesListContext) child;
+                int afterRight = scope.getRelations().size();
+                List<RelationSource> joinParticipants = scope.getRelations().subList(beforeLeft, afterRight);
                 Set<ColumnInfo> allResolved = new LinkedHashSet<>();
                 if (usingList.columnNameList() != null && usingList.columnNameList().columnName() != null) {
                     for (HiveParser.ColumnNameContext cn : usingList.columnNameList().columnName()) {
@@ -494,6 +493,58 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
                 context.addCondition(ConditionType.JOIN_ON, getOriginalText(usingList), allResolved);
             }
         }
+    }
+
+    private Set<ColumnInfo> extractGroupByColumns(HiveParser.GroupByClauseContext groupByCtx, Scope scope) {
+        if (groupByCtx == null || groupByCtx.groupby_expression() == null) {
+            return Collections.emptySet();
+        }
+        HiveParser.Groupby_expressionContext gbe = groupByCtx.groupby_expression();
+        List<HiveParser.ExpressionContext> exprs = new ArrayList<>();
+        if (gbe.rollupStandard() != null && gbe.rollupStandard().expression() != null) {
+            exprs.addAll(gbe.rollupStandard().expression());
+        } else if (gbe.rollupOldSyntax() != null && gbe.rollupOldSyntax().expressionsNotInParenthesis() != null) {
+            HiveParser.ExpressionsNotInParenthesisContext enp = gbe.rollupOldSyntax().expressionsNotInParenthesis();
+            if (enp.expression() != null) {
+                exprs.add(enp.expression());
+            }
+            if (enp.expressionPart() != null && enp.expressionPart().expression() != null) {
+                exprs.addAll(enp.expressionPart().expression());
+            }
+        }
+        return extractGroupByOrOrderByColumns(exprs, scope);
+    }
+
+    private Set<ColumnInfo> extractGroupByOrOrderByColumns(List<? extends ParserRuleContext> exprs, Scope scope) {
+        Set<ColumnInfo> cols = new LinkedHashSet<>();
+        if (exprs != null) {
+            for (ParserRuleContext expr : exprs) {
+                String text = getOriginalText(expr).trim();
+                if (text.matches("\\d+")) {
+                    cols.addAll(scope.resolveOrdinal(Integer.parseInt(text)));
+                } else {
+                    cols.addAll(extractColumnsFromExpression(expr, scope));
+                }
+            }
+        }
+        return cols;
+    }
+
+    private Set<ColumnInfo> extractOrderByColumns(HiveParser.OrderByClauseContext orderByCtx, Scope scope) {
+        Set<ColumnInfo> cols = new LinkedHashSet<>();
+        if (orderByCtx != null && orderByCtx.columnRefOrder() != null) {
+            for (HiveParser.ColumnRefOrderContext item : orderByCtx.columnRefOrder()) {
+                if (item.expression() != null) {
+                    String text = getOriginalText(item.expression()).trim();
+                    if (text.matches("\\d+")) {
+                        cols.addAll(scope.resolveOrdinal(Integer.parseInt(text)));
+                    } else {
+                        cols.addAll(extractColumnsFromExpression(item.expression(), scope));
+                    }
+                }
+            }
+        }
+        return cols;
     }
 
     private void processAtomJoinSource(HiveParser.AtomjoinSourceContext atom, Scope scope) {
@@ -625,6 +676,9 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
             if (cteScope == null && parts.size() == 1) {
                 cteScope = scope.findCte(parts.get(0));
             }
+            if (cteScope == null) {
+                cteScope = context.findSessionView(parts);
+            }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
                         cteScope, alias != null ? alias : parts.get(parts.size() - 1), colAliases);
@@ -703,9 +757,13 @@ public class HiveSqlLineageAstVisitor extends HiveParserBaseVisitor<Void> {
 
             @Override
             public Void visitSubQueryExpression(HiveParser.SubQueryExpressionContext ctx) {
+                int condStart = context.getConditionColumns().size();
                 Scope subScope = analyzeSelectStatement(ctx.selectStatement(), scope);
                 for (OutputColumn out : subScope.getOutputColumns()) {
                     result.addAll(out.getSourceColumns());
+                }
+                for (int i = condStart; i < context.getConditionColumns().size(); i++) {
+                    result.addAll(context.getConditionColumns().get(i).getColumns());
                 }
                 return null;
             }

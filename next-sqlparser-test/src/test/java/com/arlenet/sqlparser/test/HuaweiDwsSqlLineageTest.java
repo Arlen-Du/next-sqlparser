@@ -389,5 +389,48 @@ public class HuaweiDwsSqlLineageTest {
         assertEquals(Collections.singleton("ods.emp.dept_id"),
                 taggedDollar.get(0).getConditionColumnsByType(ConditionType.GROUP_BY).stream()
                         .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 16. GROUP BY 1 / ORDER BY 2 位置序号引用正确映射到对应 SELECT 列
+        SqlLineageResult ordinalRes = getParser().parseLineage(
+                "SELECT region, SUM(amount) AS total_amt FROM ods.orders GROUP BY 1 ORDER BY 2 DESC");
+        assertEquals(Collections.singleton("ods.orders.region"),
+                ordinalRes.getConditionColumnsByType(ConditionType.GROUP_BY).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+        assertEquals(Collections.singleton("ods.orders.amount"),
+                ordinalRes.getConditionColumnsByType(ConditionType.ORDER_BY).stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 17. SELECT CASE WHEN EXISTS (SELECT 1 FROM ...) 中的过滤关联字段传播到目标列血缘
+        SqlLineageResult existsRes = getParser().parseLineage(
+                "SELECT u.id, CASE WHEN EXISTS (SELECT 1 FROM ods.vip v WHERE v.uid = u.id) THEN 1 ELSE 0 END AS is_vip " +
+                        "FROM dim.users u");
+        assertEquals(new HashSet<>(Arrays.asList("ods.vip.uid", "dim.users.id")),
+                existsRes.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 18. 跨库同名会话视图按当前默认 Schema 隔离，不互相覆盖也不误拦截其他库物理表
+        List<SqlLineageResult> scopedViews = getParser().parseLineages(
+                "CREATE VIEW db1.v_rpt AS SELECT a_col FROM ods.t1;\n" +
+                        "CREATE VIEW db2.v_rpt AS SELECT b_col FROM ods.t2;\n" +
+                        "USE db1;\n" +
+                        "INSERT INTO rpt_out1 SELECT a_col FROM v_rpt;\n" +
+                        "USE db3;\n" +
+                        "INSERT INTO rpt_out2 SELECT c_col FROM v_rpt;");
+        assertEquals(Collections.singleton("ods.t1.a_col"),
+                scopedViews.get(3).getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+        assertEquals(Collections.singleton("db3.v_rpt.c_col"),
+                scopedViews.get(5).getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+
+        // 19. SubquerySource 列别名重命名后不匹配旧列名 + PhysicalTableSource 列别名 AS u(uid, uname) 映射元数据
+        SqlLineageResult aliasRenameRes = getParser().parseLineage(
+                "SELECT uid, uname FROM ods.users AS u(uid, uname, ulevel, uscore)", metaEnv);
+        assertEquals(Collections.singleton("ods.users.id"),
+                aliasRenameRes.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
+        assertEquals(Collections.singleton("ods.users.name"),
+                aliasRenameRes.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName).collect(Collectors.toSet()));
     }
 }

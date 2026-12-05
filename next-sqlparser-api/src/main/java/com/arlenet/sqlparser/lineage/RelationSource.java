@@ -37,6 +37,13 @@ public interface RelationSource {
     Set<ColumnInfo> resolveColumn(String columnName);
 
     /**
+     * 解析指定列名对应的底层物理表字段集合（支持物理表列别名通过 MetadataProvider 还原真实列名）
+     */
+    default Set<ColumnInfo> resolveColumn(String columnName, MetadataProvider metadataProvider) {
+        return resolveColumn(columnName);
+    }
+
+    /**
      * 展开 SELECT * 或 SELECT alias.* 时的所有输出列
      */
     List<OutputColumn> expandStar(MetadataProvider metadataProvider);
@@ -48,14 +55,23 @@ public interface RelationSource {
     class PhysicalTableSource implements RelationSource {
         private final TableInfo tableInfo;
         private final String alias;
+        private final List<String> columnAliases;
 
         public PhysicalTableSource(TableInfo tableInfo, String alias) {
+            this(tableInfo, alias, Collections.emptyList());
+        }
+
+        public PhysicalTableSource(TableInfo tableInfo, String alias, List<String> columnAliases) {
             this.tableInfo = tableInfo;
             this.alias = alias != null ? alias : tableInfo.getTable();
+            this.columnAliases = columnAliases != null ? columnAliases : Collections.emptyList();
         }
 
         @Override
         public boolean hasKnownSchema(MetadataProvider metadataProvider) {
+            if (!columnAliases.isEmpty()) {
+                return true;
+            }
             if (metadataProvider == null) {
                 return false;
             }
@@ -66,14 +82,21 @@ public interface RelationSource {
 
         @Override
         public boolean hasColumn(String columnName, MetadataProvider metadataProvider) {
+            if (!columnAliases.isEmpty()) {
+                for (String ca : columnAliases) {
+                    if (ca.equalsIgnoreCase(columnName)) {
+                        return true;
+                    }
+                }
+            }
             if (metadataProvider == null) {
                 return false;
             }
             List<String> cols = metadataProvider.getTableColumns(
                     tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable());
             if (cols != null) {
-                for (String col : cols) {
-                    if (col.equalsIgnoreCase(columnName)) {
+                for (int i = 0; i < cols.size(); i++) {
+                    if (i >= columnAliases.size() && cols.get(i).equalsIgnoreCase(columnName)) {
                         return true;
                     }
                 }
@@ -91,21 +114,49 @@ public interface RelationSource {
         }
 
         @Override
+        public Set<ColumnInfo> resolveColumn(String columnName, MetadataProvider metadataProvider) {
+            if (!columnAliases.isEmpty() && metadataProvider != null) {
+                List<String> metaCols = metadataProvider.getTableColumns(
+                        tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable());
+                if (metaCols != null) {
+                    for (int i = 0; i < columnAliases.size() && i < metaCols.size(); i++) {
+                        if (columnAliases.get(i).equalsIgnoreCase(columnName)) {
+                            return resolveColumn(metaCols.get(i));
+                        }
+                    }
+                }
+            }
+            return resolveColumn(columnName);
+        }
+
+        @Override
         public List<OutputColumn> expandStar(MetadataProvider metadataProvider) {
             List<OutputColumn> list = new ArrayList<>();
             if (metadataProvider != null) {
                 List<String> cols = metadataProvider.getTableColumns(
                         tableInfo.getCatalog(), tableInfo.getDatabase(), tableInfo.getTable());
                 if (cols != null && !cols.isEmpty()) {
-                    for (String col : cols) {
+                    for (int i = 0; i < cols.size(); i++) {
+                        String realCol = cols.get(i);
+                        String exposed = i < columnAliases.size() ? columnAliases.get(i) : realCol;
                         list.add(OutputColumn.builder()
-                                .name(col)
-                                .expression(col)
-                                .sourceColumns(resolveColumn(col))
+                                .name(exposed)
+                                .expression(exposed)
+                                .sourceColumns(resolveColumn(realCol))
                                 .build());
                     }
                     return list;
                 }
+            }
+            if (!columnAliases.isEmpty()) {
+                for (String ca : columnAliases) {
+                    list.add(OutputColumn.builder()
+                            .name(ca)
+                            .expression(ca)
+                            .sourceColumns(resolveColumn(ca))
+                            .build());
+                }
+                return list;
             }
             list.add(OutputColumn.builder()
                     .name("*")
@@ -157,11 +208,13 @@ public interface RelationSource {
                     }
                 }
             }
-            for (OutputColumn out : subqueryScope.getOutputColumns()) {
-                if (out.getName() != null && out.getName().equalsIgnoreCase(columnName)) {
+            List<OutputColumn> outputs = subqueryScope.getOutputColumns();
+            for (int i = 0; i < outputs.size(); i++) {
+                OutputColumn out = outputs.get(i);
+                if ("*".equals(out.getName())) {
                     return true;
                 }
-                if ("*".equals(out.getName())) {
+                if (i >= columnAliases.size() && out.getName() != null && out.getName().equalsIgnoreCase(columnName)) {
                     return true;
                 }
             }

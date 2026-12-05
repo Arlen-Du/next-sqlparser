@@ -126,4 +126,23 @@ public class HiveSqlLineageTest {
     public void testHiveSyntaxErrorThrowsSqlParseException() {
         assertThrows(SqlParseException.class, () -> getParser().parseLineage("SELECT * FORM ods.hive_orders"));
     }
+
+    @Test
+    public void testHiveJoinUsingScopedAndExistsInSelect() {
+        // 链式 JOIN USING 后再 JOIN 第三张表，USING 列不混入第三张表
+        SqlLineageResult usingRes = getParser().parseLineage(
+                "SELECT id, a.x, b.y FROM ods.a a JOIN ods.b b USING (id) JOIN ods.c c ON c.k = b.k");
+        assertEquals(new java.util.HashSet<>(Arrays.asList("ods.a.id", "ods.b.id")),
+                usingRes.getColumnLineages().get(0).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+
+        // SELECT 中 EXISTS (SELECT 1 FROM ...) 收集内部过滤/关联列
+        SqlLineageResult existsRes = getParser().parseLineage(
+                "SELECT u.id, IF(EXISTS (SELECT 1 FROM ods.vip v WHERE v.uid = u.id), 1, 0) AS is_vip FROM dim.users u");
+        assertEquals(new java.util.HashSet<>(Arrays.asList("ods.vip.uid", "dim.users.id")),
+                existsRes.getColumnLineages().get(1).getSourceColumns().stream()
+                        .map(ColumnInfo::getFullColumnName)
+                        .collect(Collectors.toSet()));
+    }
 }

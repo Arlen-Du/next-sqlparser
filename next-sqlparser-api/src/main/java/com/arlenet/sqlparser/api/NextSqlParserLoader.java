@@ -15,14 +15,24 @@ public class NextSqlParserLoader {
     private final Map<String, NextSqlParser> classParserMap;
 
     private NextSqlParserLoader() {
-        ServiceLoader<NextSqlParser> loader = ServiceLoader.load(NextSqlParser.class);
         typeParserMap = new EnumMap<>(DatabaseType.class);
         classParserMap = new HashMap<>();
+        loadFromClassLoader(Thread.currentThread().getContextClassLoader());
+        ClassLoader ownClassLoader = NextSqlParser.class.getClassLoader();
+        if (ownClassLoader != null && ownClassLoader != Thread.currentThread().getContextClassLoader()) {
+            loadFromClassLoader(ownClassLoader);
+        }
+    }
+
+    private void loadFromClassLoader(ClassLoader classLoader) {
+        ServiceLoader<NextSqlParser> loader = classLoader != null
+                ? ServiceLoader.load(NextSqlParser.class, classLoader)
+                : ServiceLoader.load(NextSqlParser.class);
         for (NextSqlParser parser : loader) {
             if (parser.getDatabaseType() != null) {
-                typeParserMap.put(parser.getDatabaseType(), parser);
+                typeParserMap.putIfAbsent(parser.getDatabaseType(), parser);
             }
-            classParserMap.put(parser.getClass().getName(), parser);
+            classParserMap.putIfAbsent(parser.getClass().getName(), parser);
         }
     }
 

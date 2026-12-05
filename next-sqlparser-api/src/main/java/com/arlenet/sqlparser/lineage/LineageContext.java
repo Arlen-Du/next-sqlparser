@@ -83,9 +83,50 @@ public class LineageContext {
 
     public void registerSessionView(TableInfo viewTable, Scope viewScope) {
         if (viewTable != null && viewScope != null) {
-            sessionViews.put(viewTable.getTable().toLowerCase(Locale.ROOT), viewScope);
+            boolean hasCatalog = viewTable.getCatalog() != null && !viewTable.getCatalog().isEmpty();
+            boolean hasDatabase = viewTable.getDatabase() != null && !viewTable.getDatabase().isEmpty();
+            if (!hasCatalog && !hasDatabase && viewTable.getTable() != null) {
+                sessionViews.put(viewTable.getTable().toLowerCase(Locale.ROOT), viewScope);
+            }
             sessionViews.put(viewTable.getFullTableName().toLowerCase(Locale.ROOT), viewScope);
         }
+    }
+
+    /**
+     * 按库/目录上下文精确查找会话视图（避免跨库同名视图互相覆盖）
+     */
+    public Scope findSessionView(List<String> parts) {
+        if (parts == null || parts.isEmpty() || sessionViews.isEmpty()) {
+            return null;
+        }
+        String fullName = String.join(".", parts).toLowerCase(Locale.ROOT);
+        Scope found = sessionViews.get(fullName);
+        if (found != null) {
+            return found;
+        }
+        String defCat = environment.getDefaultCatalog();
+        String defDb = environment.getDefaultDatabase();
+        if (parts.size() == 1) {
+            String tbl = parts.get(0).toLowerCase(Locale.ROOT);
+            if (defCat != null && !defCat.isEmpty() && defDb != null && !defDb.isEmpty()) {
+                found = sessionViews.get((defCat + "." + defDb + "." + tbl).toLowerCase(Locale.ROOT));
+                if (found != null) {
+                    return found;
+                }
+            }
+            if (defDb != null && !defDb.isEmpty()) {
+                found = sessionViews.get((defDb + "." + tbl).toLowerCase(Locale.ROOT));
+                if (found != null) {
+                    return found;
+                }
+            }
+        } else if (parts.size() == 2 && defCat != null && !defCat.isEmpty()) {
+            found = sessionViews.get((defCat + "." + fullName).toLowerCase(Locale.ROOT));
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     public void addCondition(ConditionType type, String expression, Set<ColumnInfo> columns) {

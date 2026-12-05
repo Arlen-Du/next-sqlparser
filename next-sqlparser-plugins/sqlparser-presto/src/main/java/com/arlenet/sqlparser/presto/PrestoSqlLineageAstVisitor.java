@@ -338,8 +338,13 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
             List<String> exprTexts = new ArrayList<>();
             for (GroupingElement elem : groupBy.getGroupingElements()) {
                 for (Expression expr : elem.getExpressions()) {
-                    cols.addAll(extractColumnsFromExpression(expr, specScope));
-                    exprTexts.add(formatExpr(expr));
+                    String text = formatExpr(expr).trim();
+                    if (text.matches("\\d+")) {
+                        cols.addAll(specScope.resolveOrdinal(Integer.parseInt(text)));
+                    } else {
+                        cols.addAll(extractColumnsFromExpression(expr, specScope));
+                    }
+                    exprTexts.add(text);
                 }
             }
             context.addCondition(ConditionType.GROUP_BY, String.join(", ", exprTexts), cols);
@@ -361,8 +366,13 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
         Set<ColumnInfo> cols = new LinkedHashSet<>();
         List<String> exprTexts = new ArrayList<>();
         for (SortItem item : orderBy.getSortItems()) {
-            cols.addAll(extractColumnsFromExpression(item.getSortKey(), scope));
-            exprTexts.add(formatExpr(item.getSortKey()));
+            String text = formatExpr(item.getSortKey()).trim();
+            if (text.matches("\\d+")) {
+                cols.addAll(scope.resolveOrdinal(Integer.parseInt(text)));
+            } else {
+                cols.addAll(extractColumnsFromExpression(item.getSortKey(), scope));
+            }
+            exprTexts.add(text);
         }
         context.addCondition(ConditionType.ORDER_BY, String.join(", ", exprTexts), cols);
     }
@@ -442,13 +452,16 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
             if (cteScope == null && origParts.size() == 1) {
                 cteScope = scope.findCte(origParts.get(0));
             }
+            if (cteScope == null) {
+                cteScope = context.findSessionView(origParts);
+            }
             if (cteScope != null) {
                 return new RelationSource.SubquerySource(
                         cteScope, alias != null ? alias : origParts.get(origParts.size() - 1), colAliases);
             }
         }
         TableInfo tableInfo = registerQualifiedTable(name, alias, OperatorType.SELECT);
-        return new RelationSource.PhysicalTableSource(tableInfo, alias);
+        return new RelationSource.PhysicalTableSource(tableInfo, alias, colAliases);
     }
 
     private TableInfo registerQualifiedTable(QualifiedName name, String alias, OperatorType operatorType) {
@@ -546,7 +559,11 @@ public class PrestoSqlLineageAstVisitor extends AstVisitor<Void, Scope> {
 
             @Override
             protected Void visitExists(ExistsPredicate node, Void ctx) {
+                int condStart = context.getConditionColumns().size();
                 process(node.getSubquery(), ctx);
+                for (int i = condStart; i < context.getConditionColumns().size(); i++) {
+                    result.addAll(context.getConditionColumns().get(i).getColumns());
+                }
                 return null;
             }
 
