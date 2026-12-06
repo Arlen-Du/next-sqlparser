@@ -44,7 +44,7 @@ public class StarRocksSqlLineageTest {
                 "JOIN valid_orders o ON u.id = o.user_id\n" +
                 "GROUP BY u.id";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.INSERT, result.getOperatorType());
         assertEquals("dws.user_order_stats", result.getTableLineage().getTargetTable().getFullTableName());
@@ -78,7 +78,7 @@ public class StarRocksSqlLineageTest {
                 "INSERT INTO rpt_final\n" +
                 "SELECT user_id, total_amt FROM mv_user_summary WHERE order_cnt > 5;";
 
-        List<SqlLineageResult> results = getParser().parseLineages(script);
+        List<SqlLineageResult> results = getParser().parse(script);
         assertEquals(3, results.size());
 
         SqlLineageResult insertRes = results.get(2);
@@ -93,6 +93,6 @@ public class StarRocksSqlLineageTest {
     @Test
     public void testStarRocksSyntaxErrorThrowsSqlParseException() {
         String badSql = "SELECT * FORM ods.orders";
-        assertThrows(SqlParseException.class, () -> getParser().parseLineage(badSql));
+        assertThrows(SqlParseException.class, () -> getParser().parse(badSql));
     }
 }

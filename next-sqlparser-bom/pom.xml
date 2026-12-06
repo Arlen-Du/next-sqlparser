@@ -12,7 +12,7 @@
     <description>Bill of Materials for next-sqlparser</description>
 
     <properties>
-        <revision>1.0.1-SNAPSHOT</revision>
+        <revision>1.0.0-SNAPSHOT</revision>
     </properties>
 
     <dependencyManagement>

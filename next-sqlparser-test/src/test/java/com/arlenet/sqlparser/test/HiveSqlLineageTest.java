@@ -44,7 +44,7 @@ public class HiveSqlLineageTest {
                 "LEFT OUTER JOIN cte_pay p ON u.id = p.user_id\n" +
                 "WHERE u.status = 1";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.INSERT, result.getOperatorType());
         assertEquals("dws.user_pay_report", result.getTableLineage().getTargetTable().getFullTableName());
@@ -83,7 +83,7 @@ public class HiveSqlLineageTest {
                 ") t\n" +
                 "LATERAL VIEW EXPLODE(t.tags) lv AS tag";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.CREATE_TABLE_AS_SELECT, result.getOperatorType());
         assertEquals("dwd.hive_user_tags", result.getTableLineage().getTargetTable().getFullTableName());
@@ -104,7 +104,7 @@ public class HiveSqlLineageTest {
                 "INSERT OVERWRITE TABLE order_sum_by_user SELECT user_id, SUM(amount) AS total_amt GROUP BY user_id\n" +
                 "INSERT INTO TABLE order_detail_copy SELECT id, amount;";
 
-        List<SqlLineageResult> results = getParser().parseLineages(script);
+        List<SqlLineageResult> results = getParser().parse(script);
         assertEquals(4, results.size());
 
         SqlLineageResult branch1 = results.get(2);
@@ -124,22 +124,22 @@ public class HiveSqlLineageTest {
 
     @Test
     public void testHiveSyntaxErrorThrowsSqlParseException() {
-        assertThrows(SqlParseException.class, () -> getParser().parseLineage("SELECT * FORM ods.hive_orders"));
+        assertThrows(SqlParseException.class, () -> getParser().parse("SELECT * FORM ods.hive_orders"));
     }
 
     @Test
     public void testHiveJoinUsingScopedAndExistsInSelect() {
         // 链式 JOIN USING 后再 JOIN 第三张表，USING 列不混入第三张表
-        SqlLineageResult usingRes = getParser().parseLineage(
-                "SELECT id, a.x, b.y FROM ods.a a JOIN ods.b b USING (id) JOIN ods.c c ON c.k = b.k");
+        SqlLineageResult usingRes = getParser().parse(
+                "SELECT id, a.x, b.y FROM ods.a a JOIN ods.b b USING (id) JOIN ods.c c ON c.k = b.k").get(0);
         assertEquals(new java.util.HashSet<>(Arrays.asList("ods.a.id", "ods.b.id")),
                 usingRes.getColumnLineages().get(0).getSourceColumns().stream()
                         .map(ColumnInfo::getFullColumnName)
                         .collect(Collectors.toSet()));
 
         // SELECT 中 EXISTS (SELECT 1 FROM ...) 收集内部过滤/关联列
-        SqlLineageResult existsRes = getParser().parseLineage(
-                "SELECT u.id, IF(EXISTS (SELECT 1 FROM ods.vip v WHERE v.uid = u.id), 1, 0) AS is_vip FROM dim.users u");
+        SqlLineageResult existsRes = getParser().parse(
+                "SELECT u.id, IF(EXISTS (SELECT 1 FROM ods.vip v WHERE v.uid = u.id), 1, 0) AS is_vip FROM dim.users u").get(0);
         assertEquals(new java.util.HashSet<>(Arrays.asList("ods.vip.uid", "dim.users.id")),
                 existsRes.getColumnLineages().get(1).getSourceColumns().stream()
                         .map(ColumnInfo::getFullColumnName)

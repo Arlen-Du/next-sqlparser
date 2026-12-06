@@ -41,7 +41,7 @@ public class SparkSqlLineageTest {
                 "JOIN ods.orders o ON u.id = o.user_id " +
                 "WHERE o.status = 'PAID' AND u.age > 18";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         // 1. 校验物理表列表
         assertEquals(2, result.getTables().size());
@@ -90,7 +90,7 @@ public class SparkSqlLineageTest {
                 "FROM dim.users u\n" +
                 "LEFT JOIN cte_order c ON u.id = c.user_id";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         // 1. 操作类型与目标表校验（CTE 不应出现在物理表列表中）
         assertEquals(OperatorType.INSERT, result.getOperatorType());
@@ -128,7 +128,7 @@ public class SparkSqlLineageTest {
                 ") t\n" +
                 "LATERAL VIEW EXPLODE(t.tag_array) tmp_tbl AS tag";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.CREATE_TABLE_AS_SELECT, result.getOperatorType());
         assertEquals("dwd.user_tags", result.getTableLineage().getTargetTable().getFullTableName());
@@ -166,7 +166,7 @@ public class SparkSqlLineageTest {
                 .build();
 
         String sql = "INSERT INTO users_backup SELECT * FROM users";
-        SqlLineageResult result = getParser().parseLineage(sql, env);
+        SqlLineageResult result = getParser().parse(sql, env).get(0);
 
         assertEquals(3, result.getColumnLineages().size());
         assertEquals("default_db.users_backup.user_id", result.getColumnLineages().get(0).getTargetColumn().getFullColumnName());
@@ -182,7 +182,7 @@ public class SparkSqlLineageTest {
                 "WHEN MATCHED AND s.new_amt > 0 THEN UPDATE SET t.amount = s.new_amt + t.fee\n" +
                 "WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (s.order_id, s.new_amt)";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.MERGE, result.getOperatorType());
         assertEquals("dwd.target_orders", result.getTableLineage().getTargetTable().getFullTableName());
@@ -217,7 +217,7 @@ public class SparkSqlLineageTest {
                 "INSERT OVERWRITE TABLE order_summary_a SELECT user_id, SUM(amount) AS amt GROUP BY user_id\n" +
                 "INSERT INTO TABLE order_summary_b SELECT id, amount;";
 
-        List<SqlLineageResult> results = getParser().parseLineages(script);
+        List<SqlLineageResult> results = getParser().parse(script);
         assertEquals(4, results.size());
 
         SqlLineageResult branchA = results.get(2);
@@ -237,6 +237,6 @@ public class SparkSqlLineageTest {
 
     @Test
     public void testSparkSyntaxErrorThrowsSqlParseException() {
-        assertThrows(SqlParseException.class, () -> getParser().parseLineage("SELECT * FORM users"));
+        assertThrows(SqlParseException.class, () -> getParser().parse("SELECT * FORM users"));
     }
 }

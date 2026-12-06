@@ -45,7 +45,7 @@ public class PrestoSqlLineageTest {
                 "WHERE rs.total_sales > 1000\n" +
                 "ORDER BY rs.total_sales DESC";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         // 1. 表级血缘校验
         assertEquals(OperatorType.INSERT, result.getOperatorType());
@@ -99,7 +99,7 @@ public class PrestoSqlLineageTest {
                 "FROM hive.ods.user_cart u\n" +
                 "CROSS JOIN UNNEST(u.items) AS t (item_id)";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.CREATE_TABLE_AS_SELECT, result.getOperatorType());
         assertEquals(2, result.getColumnLineages().size());
@@ -124,7 +124,7 @@ public class PrestoSqlLineageTest {
                 "    HAVING SUM(pay_amt) > 0\n" +
                 ") o ON u.user_id = o.user_id";
 
-        SqlLineageResult result = getParser().parseLineage(sql);
+        SqlLineageResult result = getParser().parse(sql).get(0);
 
         assertEquals(OperatorType.CREATE_VIEW, result.getOperatorType());
         assertEquals("hive.ads.v_user_rank", result.getTableLineage().getTargetTable().getFullTableName());
@@ -153,7 +153,7 @@ public class PrestoSqlLineageTest {
                 "CREATE VIEW v_active_users AS SELECT id, name FROM hive.ods.users WHERE status = 'ACTIVE';\n" +
                 "INSERT INTO active_user_names SELECT id, name FROM v_active_users;";
 
-        List<SqlLineageResult> results = getParser().parseLineages(script);
+        List<SqlLineageResult> results = getParser().parse(script);
         assertEquals(3, results.size());
         SqlLineageResult insertRes = results.get(2);
         assertEquals("hive.dws.active_user_names", insertRes.getTableLineage().getTargetTable().getFullTableName());
@@ -162,6 +162,6 @@ public class PrestoSqlLineageTest {
                         .map(ColumnInfo::getFullColumnName)
                         .collect(Collectors.toSet()));
 
-        assertThrows(SqlParseException.class, () -> getParser().parseLineage("SELECT * FORM hive.ods.users"));
+        assertThrows(SqlParseException.class, () -> getParser().parse("SELECT * FORM hive.ods.users"));
     }
 }

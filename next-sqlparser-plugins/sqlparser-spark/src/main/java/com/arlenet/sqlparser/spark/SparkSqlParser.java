@@ -3,7 +3,6 @@ package com.arlenet.sqlparser.spark;
 import com.arlenet.sqlparser.api.NextSqlParser;
 import com.arlenet.sqlparser.constants.Environment;
 import com.arlenet.sqlparser.data.SqlLineageResult;
-import com.arlenet.sqlparser.data.TableInfo;
 import com.arlenet.sqlparser.enums.DatabaseType;
 import com.arlenet.sqlparser.exception.SqlParseException;
 import com.arlenet.sqlparser.lineage.LineageContext;
@@ -36,18 +35,7 @@ public class SparkSqlParser implements NextSqlParser {
     }
 
     @Override
-    public List<TableInfo> parseTableList(String sql) {
-        return parseLineage(sql, null).getTables();
-    }
-
-    @Override
-    public SqlLineageResult parseLineage(String sql, Environment environment) {
-        LineageContext context = parseSingleStatement(sql, environment, new LinkedHashMap<>());
-        return context.buildResult(context.getRootScope());
-    }
-
-    @Override
-    public List<SqlLineageResult> parseLineages(String sqlScript, Environment environment) {
+    public List<SqlLineageResult> parse(String sqlScript, Environment environment) {
         List<String> statements = SqlSplitter.split(sqlScript);
         List<SqlLineageResult> results = new ArrayList<>();
         Map<String, Scope> sessionViews = new LinkedHashMap<>();

@@ -119,7 +119,7 @@ String sql = "WITH cte_order AS (" +
              "SELECT u.id AS uid, COALESCE(c.total_amt, 0) AS final_amt " +
              "FROM dim.users u LEFT JOIN cte_order c ON u.id = c.user_id";
 
-SqlLineageResult result = parser.parseLineage(sql);
+SqlLineageResult result = parser.parse(sql).get(0);
 
 // 1. 表级血缘
 System.out.println("目标表: " + result.getTableLineage().getTargetTable());
@@ -142,7 +142,7 @@ String script = "USE ads;" +
                 "CREATE VIEW v_user_orders AS SELECT user_id, SUM(amount) AS amt FROM ods.orders GROUP BY user_id;" +
                 "INSERT INTO rpt_user SELECT user_id, amt FROM v_user_orders WHERE amt > 100;";
 
-List<SqlLineageResult> results = parser.parseLineages(script);
+List<SqlLineageResult> results = parser.parse(script);
 ```
 
 #### 3. 注入元数据展开 `SELECT *`
@@ -159,7 +159,7 @@ Environment env = Environment.builder()
         })
         .build();
 
-SqlLineageResult result = parser.parseLineage("INSERT INTO users_bak SELECT * FROM users", env);
+SqlLineageResult result = parser.parse("INSERT INTO users_bak SELECT * FROM users", env).get(0);
 ```
 
 ## 支持的数据库类型

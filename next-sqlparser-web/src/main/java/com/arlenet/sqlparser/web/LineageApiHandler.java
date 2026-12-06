@@ -126,7 +126,7 @@ public class LineageApiHandler implements HttpHandler {
 
             boolean stdStrings = dbType == DatabaseType.HuaweiDWS || dbType == DatabaseType.Presto;
             List<String> rawStatements = SqlSplitter.split(req.getSql(), stdStrings);
-            List<SqlLineageResult> results = parser.parseLineages(req.getSql(), env);
+            List<SqlLineageResult> results = parser.parse(req.getSql(), env);
             List<String> alignedSqls = alignStatementSqls(rawStatements, results, parser, dbType, req);
 
             List<ParseResponse.StatementResultDto> stmtDtos = new ArrayList<>(results.size());
@@ -180,7 +180,7 @@ public class LineageApiHandler implements HttpHandler {
         Environment probeEnv = buildEnvironment(dbType, req);
         for (String stmt : rawStatements) {
             try {
-                int branchCount = Math.max(1, parser.parseLineages(stmt, probeEnv).size());
+                int branchCount = Math.max(1, parser.parse(stmt, probeEnv).size());
                 for (int k = 0; k < branchCount; k++) {
                     aligned.add(stmt);
                 }
