@@ -29,8 +29,8 @@
         <antlr4.version>4.7.1</antlr4.version>
         <presto.parser.version>0.289</presto.parser.version>
         <jackson.version>2.22.4</jackson.version>
-        <postgresql.version>42.7.4</postgresql.version>
-        <mysql.version>8.0.33</mysql.version>
+        <postgresql.version>42.7.15</postgresql.version>
+        <mysql.version>26.10.0</mysql.version>
         <h2.version>2.2.224</h2.version>
     </properties>
 
