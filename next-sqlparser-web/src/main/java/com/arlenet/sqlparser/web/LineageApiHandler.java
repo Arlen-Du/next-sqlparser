@@ -7,8 +7,11 @@ import com.arlenet.sqlparser.constants.Environment;
 import com.arlenet.sqlparser.data.SqlLineageResult;
 import com.arlenet.sqlparser.enums.DatabaseType;
 import com.arlenet.sqlparser.exception.SqlParseException;
+import com.arlenet.sqlparser.metadata.JdbcMetadataDialect;
+import com.arlenet.sqlparser.metadata.JdbcMetadataProvider;
 import com.arlenet.sqlparser.util.SqlSplitter;
 import com.arlenet.sqlparser.web.dto.GraphData;
+import com.arlenet.sqlparser.web.dto.JdbcConfigDto;
 import com.arlenet.sqlparser.web.dto.ParseRequest;
 import com.arlenet.sqlparser.web.dto.ParseResponse;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -20,25 +23,41 @@ import com.sun.net.httpserver.HttpHandler;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
- * REST API 处理器：/api/engines 与 /api/parse
+ * REST API 处理器：/api/engines、/api/parse、/api/metadata/test-jdbc、/api/metadata/clear-cache
  */
 public class LineageApiHandler implements HttpHandler {
 
+    private static final int MAX_JDBC_PROVIDER_POOL = 16;
+
     private final ObjectMapper objectMapper;
+    private final Map<JdbcPoolKey, JdbcMetadataProvider> jdbcProviderPool;
 
     public LineageApiHandler() {
         this.objectMapper = new ObjectMapper();
         this.objectMapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
         this.objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        this.jdbcProviderPool = Collections.synchronizedMap(
+                new LinkedHashMap<JdbcPoolKey, JdbcMetadataProvider>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<JdbcPoolKey, JdbcMetadataProvider> eldest) {
+                        return size() > MAX_JDBC_PROVIDER_POOL;
+                    }
+                });
+        // 设置全局 JDBC 连接登录超时（秒），防止错误地址导致长时间挂起
+        if (DriverManager.getLoginTimeout() <= 0) {
+            DriverManager.setLoginTimeout(8);
+        }
     }
 
     @Override
@@ -84,6 +103,37 @@ public class LineageApiHandler implements HttpHandler {
             return;
         }
 
+        if ("/api/metadata/test-jdbc".equals(path) && "POST".equalsIgnoreCase(method)) {
+            try (InputStream is = exchange.getRequestBody()) {
+                JdbcTestRequestDto testReq = objectMapper.readValue(is, JdbcTestRequestDto.class);
+                Map<String, Object> resp = testJdbcConnection(testReq);
+                writeJson(exchange, 200, resp);
+            } catch (Throwable t) {
+                Map<String, Object> err = new LinkedHashMap<>();
+                err.put("success", false);
+                err.put("errorMessage", "请求格式无效: " + (t.getMessage() != null ? t.getMessage() : t.toString()));
+                writeJson(exchange, 400, err);
+            }
+            return;
+        }
+
+        if ("/api/metadata/clear-cache".equals(path) && "POST".equalsIgnoreCase(method)) {
+            int clearedProviders;
+            synchronized (jdbcProviderPool) {
+                clearedProviders = jdbcProviderPool.size();
+                for (JdbcMetadataProvider p : jdbcProviderPool.values()) {
+                    p.clearCache();
+                }
+                jdbcProviderPool.clear();
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("success", true);
+            resp.put("clearedProviders", clearedProviders);
+            resp.put("message", "已清空服务端 JDBC 元数据缓存");
+            writeJson(exchange, 200, resp);
+            return;
+        }
+
         Map<String, Object> notFound = new LinkedHashMap<>();
         notFound.put("error", "Not Found: " + path);
         writeJson(exchange, 404, notFound);
@@ -99,6 +149,35 @@ public class LineageApiHandler implements HttpHandler {
             list.add(item);
         }
         return list;
+    }
+
+    public Map<String, Object> testJdbcConnection(JdbcTestRequestDto req) {
+        long start = System.currentTimeMillis();
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (req == null || trimToNull(req.getUrl()) == null) {
+            result.put("success", false);
+            result.put("errorMessage", "JDBC URL 不能为空");
+            result.put("elapsedMs", System.currentTimeMillis() - start);
+            return result;
+        }
+        try {
+            JdbcDriverLoader.loadDriversFromDirectory("./drivers");
+            DatabaseType dbType = resolveDatabaseType(req.getEngine());
+            JdbcMetadataProvider provider = createJdbcProvider(dbType, req, false);
+            JdbcMetadataProvider.ConnectionInfo info = provider.testConnection();
+            result.put("success", true);
+            result.put("databaseProductName", info.getDatabaseProductName());
+            result.put("databaseProductVersion", info.getDatabaseProductVersion());
+            result.put("driverName", info.getDriverName());
+            result.put("resolvedDialect", info.getResolvedDialect() != null ? info.getResolvedDialect().name() : "AUTO");
+            result.put("elapsedMs", System.currentTimeMillis() - start);
+            return result;
+        } catch (Throwable e) {
+            result.put("success", false);
+            result.put("errorMessage", friendlyJdbcError(e));
+            result.put("elapsedMs", System.currentTimeMillis() - start);
+            return result;
+        }
     }
 
     public ParseResponse parse(ParseRequest req) {
@@ -127,7 +206,7 @@ public class LineageApiHandler implements HttpHandler {
             boolean stdStrings = dbType == DatabaseType.HuaweiDWS || dbType == DatabaseType.Presto;
             List<String> rawStatements = SqlSplitter.split(req.getSql(), stdStrings);
             List<SqlLineageResult> results = parser.parse(req.getSql(), env);
-            List<String> alignedSqls = alignStatementSqls(rawStatements, results, parser, dbType, req);
+            List<String> alignedSqls = alignStatementSqls(rawStatements, results, parser, env);
 
             List<ParseResponse.StatementResultDto> stmtDtos = new ArrayList<>(results.size());
             for (int i = 0; i < results.size(); i++) {
@@ -171,15 +250,20 @@ public class LineageApiHandler implements HttpHandler {
 
     private List<String> alignStatementSqls(
             List<String> rawStatements, List<SqlLineageResult> results,
-            NextSqlParser parser, DatabaseType dbType, ParseRequest req) {
+            NextSqlParser parser, Environment env) {
         if (rawStatements.size() == results.size()) {
             return rawStatements;
         }
         // 当脚本包含 Spark / Hive 多路插入（单条 SQL 拆分为多个目标结果）时，逐条确定结果数以精准对齐原 SQL
         List<String> aligned = new ArrayList<>(results.size());
-        Environment probeEnv = buildEnvironment(dbType, req);
         for (String stmt : rawStatements) {
             try {
+                Environment probeEnv = Environment.builder()
+                        .databaseType(env.getDatabaseType())
+                        .defaultCatalog(env.getDefaultCatalog())
+                        .defaultDatabase(env.getDefaultDatabase())
+                        .metadataProvider(env.getMetadataProvider())
+                        .build();
                 int branchCount = Math.max(1, parser.parse(stmt, probeEnv).size());
                 for (int k = 0; k < branchCount; k++) {
                     aligned.add(stmt);
@@ -191,42 +275,117 @@ public class LineageApiHandler implements HttpHandler {
         return aligned;
     }
 
-    private Environment buildEnvironment(DatabaseType dbType, ParseRequest req) {
-        MetadataProvider provider = null;
+    private Environment buildEnvironment(DatabaseType dbType, ParseRequest req) throws SQLException {
+        String defaultCatalog = trimToNull(req.getDefaultCatalog());
+        String defaultDatabase = trimToNull(req.getDefaultDatabase());
+
+        List<MetadataProvider> providers = new ArrayList<>(3);
+
+        // 1. JSON 手动表字段映射（最高优先级）
         if (req.getMetadata() != null && !req.getMetadata().isEmpty()) {
-            Map<String, List<String>> normalized = new LinkedHashMap<>();
-            for (Map.Entry<String, List<String>> entry : req.getMetadata().entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null) {
-                    normalized.put(entry.getKey().trim().toLowerCase(Locale.ROOT), entry.getValue());
-                }
-            }
-            provider = (catalog, database, table) -> {
-                if (table == null) {
-                    return Collections.emptyList();
-                }
-                List<String> keys = new ArrayList<>();
-                if (catalog != null && !catalog.isEmpty() && database != null && !database.isEmpty()) {
-                    keys.add((catalog + "." + database + "." + table).toLowerCase(Locale.ROOT));
-                }
-                if (database != null && !database.isEmpty()) {
-                    keys.add((database + "." + table).toLowerCase(Locale.ROOT));
-                }
-                keys.add(table.toLowerCase(Locale.ROOT));
-                for (String k : keys) {
-                    if (normalized.containsKey(k)) {
-                        return normalized.get(k);
-                    }
-                }
-                return Collections.emptyList();
-            };
+            providers.add(MetadataProvider.ofMap(req.getMetadata()));
+        }
+
+        // 2. CREATE TABLE DDL 建表语句手动注入
+        String ddl = trimToNull(req.getDdlMetadata());
+        if (ddl != null) {
+            providers.add(MetadataProvider.ofDdl(ddl, defaultCatalog, defaultDatabase));
+        }
+
+        // 3. JDBC 数据源实时读取（缓存复用）
+        JdbcConfigDto jdbcCfg = req.getJdbcConfig();
+        if (jdbcCfg != null && jdbcCfg.isEnabled() && trimToNull(jdbcCfg.getUrl()) != null) {
+            JdbcDriverLoader.loadDriversFromDirectory("./drivers");
+            providers.add(getOrCreateJdbcProvider(dbType, jdbcCfg));
+        }
+
+        MetadataProvider combined = null;
+        if (providers.size() == 1) {
+            combined = providers.get(0);
+        } else if (providers.size() > 1) {
+            combined = MetadataProvider.composite(providers.toArray(new MetadataProvider[0]));
         }
 
         return Environment.builder()
                 .databaseType(dbType)
-                .defaultCatalog(trimToNull(req.getDefaultCatalog()))
-                .defaultDatabase(trimToNull(req.getDefaultDatabase()))
-                .metadataProvider(provider)
+                .defaultCatalog(defaultCatalog)
+                .defaultDatabase(defaultDatabase)
+                .metadataProvider(combined)
                 .build();
+    }
+
+    private JdbcMetadataProvider getOrCreateJdbcProvider(DatabaseType dbType, JdbcConfigDto cfg) throws SQLException {
+        JdbcMetadataDialect dialect = parseDialect(cfg.getDialect());
+        String effectiveUrl = JdbcDriverLoader.resolveCompatibleJdbcUrl(cfg.getUrl());
+        String driverClass = trimToNull(cfg.getDriverClassName());
+        if (driverClass != null) {
+            JdbcDriverLoader.ensureDriverLoaded(driverClass);
+        }
+
+        JdbcPoolKey key = new JdbcPoolKey(
+                effectiveUrl,
+                cfg.getUsername(),
+                cfg.getPassword(),
+                driverClass,
+                dialect,
+                dbType);
+
+        synchronized (jdbcProviderPool) {
+            JdbcMetadataProvider existing = jdbcProviderPool.get(key);
+            if (existing != null) {
+                return existing;
+            }
+        }
+
+        JdbcMetadataProvider created = createJdbcProvider(dbType, cfg, true);
+        synchronized (jdbcProviderPool) {
+            JdbcMetadataProvider race = jdbcProviderPool.get(key);
+            if (race != null) {
+                return race;
+            }
+            jdbcProviderPool.put(key, created);
+            return created;
+        }
+    }
+
+    private JdbcMetadataProvider createJdbcProvider(
+            DatabaseType dbType, JdbcConfigDto cfg, boolean enableCache) throws SQLException {
+        String driverClass = trimToNull(cfg.getDriverClassName());
+        if (driverClass != null) {
+            JdbcDriverLoader.ensureDriverLoaded(driverClass);
+        }
+        String effectiveUrl = JdbcDriverLoader.resolveCompatibleJdbcUrl(cfg.getUrl());
+        JdbcMetadataDialect dialect = parseDialect(cfg.getDialect());
+        return MetadataProvider.jdbc(effectiveUrl, trimToNull(cfg.getUsername()), cfg.getPassword())
+                .databaseType(dbType)
+                .dialect(dialect)
+                .cacheEnabled(enableCache)
+                .failOnError(false)
+                .build();
+    }
+
+    private JdbcMetadataDialect parseDialect(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return JdbcMetadataDialect.AUTO;
+        }
+        for (JdbcMetadataDialect d : JdbcMetadataDialect.values()) {
+            if (d.name().equalsIgnoreCase(raw.trim())) {
+                return d;
+            }
+        }
+        return JdbcMetadataDialect.AUTO;
+    }
+
+    private String friendlyJdbcError(Throwable t) {
+        Throwable root = t;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        String msg = root.getMessage() != null ? root.getMessage() : root.toString();
+        if (msg.toLowerCase(Locale.ROOT).contains("no suitable driver")) {
+            return msg + "（内置支持 PostgreSQL/Huawei DWS 与 MySQL/StarRocks；其他引擎驱动可将 Jar 包放入运行目录 ./drivers 下）";
+        }
+        return msg;
     }
 
     private DatabaseType resolveDatabaseType(String engine) {
@@ -400,6 +559,55 @@ public class LineageApiHandler implements HttpHandler {
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
+        }
+    }
+
+    public static class JdbcTestRequestDto extends JdbcConfigDto {
+        private String engine;
+
+        public String getEngine() {
+            return engine;
+        }
+
+        public void setEngine(String engine) {
+            this.engine = engine;
+        }
+    }
+
+    private static final class JdbcPoolKey {
+        final String url;
+        final String username;
+        final String password;
+        final String driverClassName;
+        final JdbcMetadataDialect dialect;
+        final DatabaseType databaseType;
+
+        JdbcPoolKey(String url, String username, String password,
+                    String driverClassName, JdbcMetadataDialect dialect, DatabaseType databaseType) {
+            this.url = url;
+            this.username = username;
+            this.password = password;
+            this.driverClassName = driverClassName;
+            this.dialect = dialect;
+            this.databaseType = databaseType;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof JdbcPoolKey)) return false;
+            JdbcPoolKey that = (JdbcPoolKey) o;
+            return Objects.equals(url, that.url)
+                    && Objects.equals(username, that.username)
+                    && Objects.equals(password, that.password)
+                    && Objects.equals(driverClassName, that.driverClassName)
+                    && dialect == that.dialect
+                    && databaseType == that.databaseType;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(url, username, password, driverClassName, dialect, databaseType);
         }
     }
 }

@@ -29,10 +29,29 @@
         engineSelect: document.getElementById("engineSelect"),
         sampleSelect: document.getElementById("sampleSelect"),
         envToggleBtn: document.getElementById("envToggleBtn"),
+        envBadge: document.getElementById("envBadge"),
         envPanel: document.getElementById("envPanel"),
         defaultCatalogInput: document.getElementById("defaultCatalogInput"),
         defaultDatabaseInput: document.getElementById("defaultDatabaseInput"),
+        metaTabs: document.getElementById("metaTabs"),
+        dotDdl: document.getElementById("dotDdl"),
+        dotJson: document.getElementById("dotJson"),
+        dotJdbc: document.getElementById("dotJdbc"),
+        ddlMetadataInput: document.getElementById("ddlMetadataInput"),
+        fillSampleDdlBtn: document.getElementById("fillSampleDdlBtn"),
+        clearDdlBtn: document.getElementById("clearDdlBtn"),
         metadataInput: document.getElementById("metadataInput"),
+        fillSampleJsonBtn: document.getElementById("fillSampleJsonBtn"),
+        clearJsonBtn: document.getElementById("clearJsonBtn"),
+        jdbcEnabledInput: document.getElementById("jdbcEnabledInput"),
+        jdbcUrlInput: document.getElementById("jdbcUrlInput"),
+        jdbcUserInput: document.getElementById("jdbcUserInput"),
+        jdbcPasswordInput: document.getElementById("jdbcPasswordInput"),
+        jdbcDialectSelect: document.getElementById("jdbcDialectSelect"),
+        jdbcDriverInput: document.getElementById("jdbcDriverInput"),
+        testJdbcBtn: document.getElementById("testJdbcBtn"),
+        clearJdbcCacheBtn: document.getElementById("clearJdbcCacheBtn"),
+        jdbcStatusMsg: document.getElementById("jdbcStatusMsg"),
         parseBtn: document.getElementById("parseBtn"),
         exportPngBtn: document.getElementById("exportPngBtn"),
         exportSvgBtn: document.getElementById("exportSvgBtn"),
@@ -159,6 +178,82 @@
             el.envToggleBtn.classList.toggle("active", !hidden);
         });
 
+        // 元数据注入子标签页切换（DDL / JSON / JDBC）
+        if (el.metaTabs) {
+            el.metaTabs.addEventListener("click", e => {
+                const btn = e.target.closest(".meta-tab");
+                if (!btn) return;
+                const targetTab = btn.dataset.metaTab;
+                el.metaTabs.querySelectorAll(".meta-tab").forEach(b => b.classList.toggle("active", b === btn));
+                document.querySelectorAll(".meta-pane").forEach(p => p.classList.toggle("active", p.id === "meta-pane-" + targetTab));
+            });
+        }
+
+        [
+            el.defaultCatalogInput,
+            el.defaultDatabaseInput,
+            el.ddlMetadataInput,
+            el.metadataInput,
+            el.jdbcEnabledInput,
+            el.jdbcUrlInput
+        ].forEach(inp => {
+            if (!inp) return;
+            inp.addEventListener("input", updateEnvIndicators);
+            inp.addEventListener("change", updateEnvIndicators);
+        });
+
+        if (el.fillSampleDdlBtn) {
+            el.fillSampleDdlBtn.addEventListener("click", () => {
+                el.ddlMetadataInput.value =
+                    "CREATE TABLE ods.orders (\n" +
+                    "    order_id BIGINT,\n" +
+                    "    user_id BIGINT,\n" +
+                    "    amount DECIMAL(18, 2),\n" +
+                    "    status VARCHAR(32)\n" +
+                    ") PARTITIONED BY (dt STRING);\n\n" +
+                    "CREATE TABLE dim.users (\n" +
+                    "    id BIGINT,\n" +
+                    "    name VARCHAR(64),\n" +
+                    "    region VARCHAR(32)\n" +
+                    ");";
+                updateEnvIndicators();
+                showToast("已填入示例 DDL 表结构");
+            });
+        }
+
+        if (el.clearDdlBtn) {
+            el.clearDdlBtn.addEventListener("click", () => {
+                el.ddlMetadataInput.value = "";
+                updateEnvIndicators();
+            });
+        }
+
+        if (el.fillSampleJsonBtn) {
+            el.fillSampleJsonBtn.addEventListener("click", () => {
+                el.metadataInput.value = JSON.stringify({
+                    "ods.orders": ["order_id", "user_id", "amount", "status", "dt"],
+                    "dim.users": ["id", "name", "region"]
+                }, null, 2);
+                updateEnvIndicators();
+                showToast("已填入示例 JSON 元数据");
+            });
+        }
+
+        if (el.clearJsonBtn) {
+            el.clearJsonBtn.addEventListener("click", () => {
+                el.metadataInput.value = "";
+                updateEnvIndicators();
+            });
+        }
+
+        if (el.testJdbcBtn) {
+            el.testJdbcBtn.addEventListener("click", testJdbcConnection);
+        }
+
+        if (el.clearJdbcCacheBtn) {
+            el.clearJdbcCacheBtn.addEventListener("click", clearJdbcCache);
+        }
+
         el.parseBtn.addEventListener("click", parseCurrentSql);
 
         el.clearSqlBtn.addEventListener("click", () => {
@@ -238,6 +333,90 @@
         el.lineNumbers.textContent = out;
     }
 
+    function updateEnvIndicators() {
+        const hasCat = Boolean(el.defaultCatalogInput && el.defaultCatalogInput.value.trim());
+        const hasDb = Boolean(el.defaultDatabaseInput && el.defaultDatabaseInput.value.trim());
+        const hasDdl = Boolean(el.ddlMetadataInput && el.ddlMetadataInput.value.trim());
+        const hasJson = Boolean(el.metadataInput && el.metadataInput.value.trim());
+        const hasJdbc = Boolean(el.jdbcEnabledInput && el.jdbcEnabledInput.checked && el.jdbcUrlInput.value.trim());
+
+        if (el.dotDdl) el.dotDdl.classList.toggle("hidden", !hasDdl);
+        if (el.dotJson) el.dotJson.classList.toggle("hidden", !hasJson);
+        if (el.dotJdbc) el.dotJdbc.classList.toggle("hidden", !hasJdbc);
+
+        const activeCount = [hasCat, hasDb, hasDdl, hasJson, hasJdbc].filter(Boolean).length;
+        if (el.envBadge) {
+            el.envBadge.textContent = String(activeCount);
+            el.envBadge.classList.toggle("hidden", activeCount === 0);
+        }
+    }
+
+    async function testJdbcConnection() {
+        const url = el.jdbcUrlInput ? el.jdbcUrlInput.value.trim() : "";
+        if (!url) {
+            setJdbcStatus(false, "请先填写 JDBC URL");
+            return;
+        }
+        el.testJdbcBtn.disabled = true;
+        el.testJdbcBtn.textContent = "连接中...";
+        setJdbcStatus(null, "正在连接数据库...");
+
+        try {
+            const resp = await fetch("/api/metadata/test-jdbc", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    engine: el.engineSelect.value,
+                    url,
+                    username: el.jdbcUserInput.value.trim() || null,
+                    password: el.jdbcPasswordInput.value || null,
+                    driverClassName: el.jdbcDriverInput.value.trim() || null,
+                    dialect: el.jdbcDialectSelect.value || "AUTO"
+                })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                if (el.jdbcEnabledInput && !el.jdbcEnabledInput.checked) {
+                    el.jdbcEnabledInput.checked = true;
+                    updateEnvIndicators();
+                }
+                const prod = [data.databaseProductName, data.databaseProductVersion].filter(Boolean).join(" ");
+                setJdbcStatus(true, `连接成功：${prod || "JDBC"}（策略: ${data.resolvedDialect}，耗时 ${data.elapsedMs}ms）`);
+            } else {
+                setJdbcStatus(false, "连接失败：" + (data.errorMessage || "未知错误"));
+            }
+        } catch (err) {
+            setJdbcStatus(false, "请求失败：" + err.message);
+        } finally {
+            el.testJdbcBtn.disabled = false;
+            el.testJdbcBtn.textContent = "测试连接";
+        }
+    }
+
+    async function clearJdbcCache() {
+        el.clearJdbcCacheBtn.disabled = true;
+        try {
+            const resp = await fetch("/api/metadata/clear-cache", { method: "POST" });
+            const data = await resp.json();
+            if (data.success) {
+                showToast(data.message || "已清空元数据缓存");
+                setJdbcStatus(true, "服务端元数据缓存已清空，下次解析将重新拉取表结构");
+            }
+        } catch (err) {
+            showToast("清空缓存失败: " + err.message);
+        } finally {
+            el.clearJdbcCacheBtn.disabled = false;
+        }
+    }
+
+    function setJdbcStatus(ok, text) {
+        if (!el.jdbcStatusMsg) return;
+        el.jdbcStatusMsg.textContent = text || "";
+        el.jdbcStatusMsg.classList.remove("ok", "err");
+        if (ok === true) el.jdbcStatusMsg.classList.add("ok");
+        if (ok === false) el.jdbcStatusMsg.classList.add("err");
+    }
+
     // ===================== SQL 解析请求 =====================
 
     async function parseCurrentSql() {
@@ -251,11 +430,35 @@
         const metaRaw = el.metadataInput.value.trim();
         if (metaRaw) {
             try {
-                metadata = JSON.parse(metaRaw);
+                const parsed = JSON.parse(metaRaw);
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                    showError("表元数据 JSON 必须为形如 {\"table\": [\"col1\", \"col2\"]} 的对象");
+                    return;
+                }
+                metadata = parsed;
             } catch (e) {
                 showError("表元数据 JSON 格式无效: " + e.message);
                 return;
             }
+        }
+
+        const ddlMetadata = el.ddlMetadataInput ? (el.ddlMetadataInput.value.trim() || null) : null;
+
+        let jdbcConfig = null;
+        if (el.jdbcEnabledInput && el.jdbcEnabledInput.checked) {
+            const jdbcUrl = el.jdbcUrlInput.value.trim();
+            if (!jdbcUrl) {
+                showError("已勾选启用 JDBC 元数据，请填写 JDBC URL 或取消勾选");
+                return;
+            }
+            jdbcConfig = {
+                enabled: true,
+                url: jdbcUrl,
+                username: el.jdbcUserInput.value.trim() || null,
+                password: el.jdbcPasswordInput.value || null,
+                driverClassName: el.jdbcDriverInput.value.trim() || null,
+                dialect: el.jdbcDialectSelect.value || "AUTO"
+            };
         }
 
         el.parseBtn.disabled = true;
@@ -268,7 +471,9 @@
                 sql,
                 defaultCatalog: el.defaultCatalogInput.value.trim() || null,
                 defaultDatabase: el.defaultDatabaseInput.value.trim() || null,
-                metadata
+                metadata,
+                ddlMetadata,
+                jdbcConfig
             };
 
             const resp = await fetch("/api/parse", {

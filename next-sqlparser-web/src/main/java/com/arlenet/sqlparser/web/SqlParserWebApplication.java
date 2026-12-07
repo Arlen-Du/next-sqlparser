@@ -10,13 +10,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.Executors;
 
 /**
  * Next-SqlParser 图形化 SQL 血缘解析工具启动入口
  * <p>
- * 用法：java -jar next-sqlparser-web-1.0-SNAPSHOT-shaded.jar [--port=8080]
+ * 用法：java -jar next-sqlparser-web-1.0-SNAPSHOT-shaded.jar [--port=8080] [--driver-dir=./drivers]
  */
 public class SqlParserWebApplication {
 
@@ -45,11 +46,16 @@ public class SqlParserWebApplication {
 
     public static void main(String[] args) throws IOException {
         int port = resolvePort(args);
+        String driverDir = resolveDriverDir(args);
+        List<String> extDrivers = JdbcDriverLoader.loadDriversFromDirectory(driverDir);
         HttpServer server = start(port);
         int boundPort = server.getAddress().getPort();
         System.out.println("============================================================");
         System.out.println("  Next-SqlParser Lineage Studio v" + APP_VERSION + " started!");
         System.out.println("  URL: http://localhost:" + boundPort);
+        if (!extDrivers.isEmpty()) {
+            System.out.println("  Loaded External JDBC Drivers: " + extDrivers);
+        }
         System.out.println("  Press Ctrl+C to stop.");
         System.out.println("============================================================");
 
@@ -86,6 +92,24 @@ public class SqlParserWebApplication {
             return Integer.parseInt(envPort.trim());
         }
         return DEFAULT_PORT;
+    }
+
+    private static String resolveDriverDir(String[] args) {
+        if (args != null) {
+            for (int i = 0; i < args.length; i++) {
+                String arg = args[i];
+                if (arg.startsWith("--driver-dir=")) {
+                    return arg.substring("--driver-dir=".length());
+                } else if ("--driver-dir".equals(arg) && i + 1 < args.length) {
+                    return args[i + 1];
+                }
+            }
+        }
+        String prop = System.getProperty("sqlparser.driver.dir");
+        if (prop != null && !prop.trim().isEmpty()) {
+            return prop.trim();
+        }
+        return "./drivers";
     }
 
     static class StaticResourceHandler implements HttpHandler {

@@ -14,5 +14,16 @@ public class ParseRequest {
     private String sql;
     private String defaultCatalog;
     private String defaultDatabase;
+    /**
+     * 手动注入方式一：JSON 表字段映射（Key 支持 table / db.table / catalog.db.table）
+     */
     private Map<String, List<String>> metadata;
+    /**
+     * 手动注入方式二：CREATE TABLE DDL 建表语句脚本
+     */
+    private String ddlMetadata;
+    /**
+     * 动态注入方式三：JDBC 数据源实时读取元数据
+     */
+    private JdbcConfigDto jdbcConfig;
 }

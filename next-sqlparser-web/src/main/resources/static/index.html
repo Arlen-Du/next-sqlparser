@@ -37,8 +37,8 @@
                 <select id="sampleSelect" class="select-input sample-select"></select>
             </label>
 
-            <button id="envToggleBtn" class="btn btn-secondary" title="配置默认 Catalog / Database 及表元数据">
-                环境配置
+            <button id="envToggleBtn" class="btn btn-secondary" title="配置默认 Catalog / Database 及表元数据（DDL / JSON / JDBC）">
+                环境与元数据 <span id="envBadge" class="env-badge hidden">0</span>
             </button>
 
             <button id="parseBtn" class="btn btn-primary" title="解析 SQL 血缘 (Ctrl/Cmd + Enter)">
@@ -61,20 +61,99 @@
 
     <!-- 可选环境配置折叠面板 -->
     <section id="envPanel" class="env-panel hidden">
-        <div class="env-grid">
-            <label class="env-field">
-                <span>默认 Catalog</span>
-                <input id="defaultCatalogInput" type="text" placeholder="例如：hive（可选）" />
-            </label>
-            <label class="env-field">
-                <span>默认 Database / Schema</span>
-                <input id="defaultDatabaseInput" type="text" placeholder="例如：ods / public（可选）" />
-            </label>
-            <label class="env-field env-field-wide">
-                <span>表元数据 JSON（用于精确展开 SELECT *，可选）</span>
-                <input id="metadataInput" type="text"
-                       placeholder='例如：{"ods.users": ["id", "username", "email"], "orders": ["id", "user_id", "amount"]}' />
-            </label>
+        <div class="env-top-bar">
+            <div class="env-basic-fields">
+                <label class="env-field">
+                    <span>默认 Catalog</span>
+                    <input id="defaultCatalogInput" type="text" placeholder="例如：hive（可选）" />
+                </label>
+                <label class="env-field">
+                    <span>默认 Database / Schema</span>
+                    <input id="defaultDatabaseInput" type="text" placeholder="例如：ods / public（可选）" />
+                </label>
+            </div>
+
+            <div class="meta-tabs-bar">
+                <span class="meta-priority-hint">元数据注入（叠加优先级：JSON &gt; DDL &gt; JDBC）：</span>
+                <div class="meta-tabs" id="metaTabs">
+                    <button type="button" class="meta-tab active" data-meta-tab="ddl">
+                        DDL 建表注入 <i id="dotDdl" class="meta-dot hidden"></i>
+                    </button>
+                    <button type="button" class="meta-tab" data-meta-tab="json">
+                        JSON 手动映射 <i id="dotJson" class="meta-dot hidden"></i>
+                    </button>
+                    <button type="button" class="meta-tab" data-meta-tab="jdbc">
+                        JDBC 数据源 <i id="dotJdbc" class="meta-dot hidden"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 子面板 1：DDL 建表注入 -->
+        <div id="meta-pane-ddl" class="meta-pane active">
+            <div class="meta-pane-header">
+                <span>输入单条或多条 <code>CREATE TABLE</code> 建表脚本（支持跨方言复杂类型及 <code>PARTITIONED BY</code> 分区列提取）</span>
+                <div class="meta-pane-actions">
+                    <button type="button" id="fillSampleDdlBtn" class="btn-text">填入示例 DDL</button>
+                    <button type="button" id="clearDdlBtn" class="btn-text">清空</button>
+                </div>
+            </div>
+            <textarea id="ddlMetadataInput" class="meta-textarea" rows="3" spellcheck="false"
+                      placeholder="例如：CREATE TABLE ods.users (id BIGINT, username VARCHAR(64), email VARCHAR(128));"></textarea>
+        </div>
+
+        <!-- 子面板 2：JSON 手动映射 -->
+        <div id="meta-pane-json" class="meta-pane">
+            <div class="meta-pane-header">
+                <span>输入表名到有序字段数组的 JSON 对象（Key 支持 <code>table</code> / <code>db.table</code> / <code>catalog.db.table</code>）</span>
+                <div class="meta-pane-actions">
+                    <button type="button" id="fillSampleJsonBtn" class="btn-text">填入示例 JSON</button>
+                    <button type="button" id="clearJsonBtn" class="btn-text">清空</button>
+                </div>
+            </div>
+            <textarea id="metadataInput" class="meta-textarea" rows="3" spellcheck="false"
+                      placeholder='例如：{"ods.users": ["id", "username", "email"], "orders": ["id", "user_id", "amount"]}'></textarea>
+        </div>
+
+        <!-- 子面板 3：JDBC 数据源 -->
+        <div id="meta-pane-jdbc" class="meta-pane">
+            <div class="jdbc-grid">
+                <label class="jdbc-switch-field">
+                    <input id="jdbcEnabledInput" type="checkbox" />
+                    <span>启用 JDBC 元数据</span>
+                </label>
+                <label class="env-field jdbc-url-field">
+                    <span>JDBC URL（内置支持 DWS/PG 与 StarRocks/MySQL，其他驱动放入 ./drivers）</span>
+                    <input id="jdbcUrlInput" type="text"
+                           placeholder="例如：jdbc:postgresql://127.0.0.1:5432/postgres 或 jdbc:mysql://127.0.0.1:9030/ods" />
+                </label>
+                <label class="env-field">
+                    <span>用户名</span>
+                    <input id="jdbcUserInput" type="text" placeholder="数据库用户名" autocomplete="off" />
+                </label>
+                <label class="env-field">
+                    <span>密码</span>
+                    <input id="jdbcPasswordInput" type="password" placeholder="数据库密码" autocomplete="new-password" />
+                </label>
+                <label class="env-field">
+                    <span>Catalog / Schema 策略</span>
+                    <select id="jdbcDialectSelect" class="select-input env-select">
+                        <option value="AUTO">自动识别 (AUTO)</option>
+                        <option value="SCHEMA_AS_DATABASE">Schema = 库名 (DWS/PG/Hive/Spark)</option>
+                        <option value="CATALOG_AS_DATABASE">Catalog = 库名 (StarRocks/MySQL)</option>
+                        <option value="THREE_PART">三级 Catalog.Schema (Presto/Trino)</option>
+                    </select>
+                </label>
+                <label class="env-field">
+                    <span>驱动类名（可选）</span>
+                    <input id="jdbcDriverInput" type="text" placeholder="自动识别" />
+                </label>
+            </div>
+            <div class="jdbc-actions-bar">
+                <button type="button" id="testJdbcBtn" class="btn-small">测试连接</button>
+                <button type="button" id="clearJdbcCacheBtn" class="btn-small">清空服务端元数据缓存</button>
+                <span id="jdbcStatusMsg" class="jdbc-status-msg"></span>
+            </div>
         </div>
     </section>
 

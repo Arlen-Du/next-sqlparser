@@ -1,6 +1,7 @@
 package com.arlenet.sqlparser.web;
 
 import com.arlenet.sqlparser.web.dto.GraphData;
+import com.arlenet.sqlparser.web.dto.JdbcConfigDto;
 import com.arlenet.sqlparser.web.dto.ParseRequest;
 import com.arlenet.sqlparser.web.dto.ParseResponse;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -16,10 +17,15 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -148,6 +154,64 @@ public class LineageWebServerTest {
         assertTrue(multiInsResp.getStatements().get(0).getSql().startsWith("FROM ods.src"));
         assertTrue(multiInsResp.getStatements().get(1).getSql().startsWith("FROM ods.src"));
         assertTrue(multiInsResp.getStatements().get(2).getSql().startsWith("INSERT INTO ads.c"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testDdlMetadataAndJdbcEndpointsEndToEnd() throws Exception {
+        String dbName = "web_jdbc_" + UUID.randomUUID().toString().replace("-", "");
+        String jdbcUrl = "jdbc:h2:mem:" + dbName + ";DB_CLOSE_DELAY=-1";
+
+        try (Connection conn = DriverManager.getConnection(jdbcUrl, "sa", "");
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE SCHEMA ods");
+            stmt.execute("CREATE TABLE ods.jdbc_orders (order_id BIGINT, user_id BIGINT, amount DECIMAL(18,2))");
+        }
+
+        // 1. 测试 /api/metadata/test-jdbc 成功与失败响应
+        Map<String, Object> testPayload = new LinkedHashMap<>();
+        testPayload.put("engine", "HuaweiDWS");
+        testPayload.put("url", jdbcUrl);
+        testPayload.put("username", "sa");
+        testPayload.put("password", "");
+        Map<String, Object> testResp = MAPPER.readValue(
+                httpPost(baseUrl + "/api/metadata/test-jdbc", MAPPER.writeValueAsString(testPayload)), Map.class);
+        assertEquals(Boolean.TRUE, testResp.get("success"));
+        assertEquals("H2", testResp.get("databaseProductName"));
+
+        Map<String, Object> badJdbcPayload = new LinkedHashMap<>();
+        badJdbcPayload.put("engine", "HuaweiDWS");
+        badJdbcPayload.put("url", "jdbc:unknown_vendor://127.0.0.1:9999/db");
+        Map<String, Object> badJdbcResp = MAPPER.readValue(
+                httpPost(baseUrl + "/api/metadata/test-jdbc", MAPPER.writeValueAsString(badJdbcPayload)), Map.class);
+        assertEquals(Boolean.FALSE, badJdbcResp.get("success"));
+        assertTrue(String.valueOf(badJdbcResp.get("errorMessage")).contains("./drivers"));
+
+        // 2. 测试 JSON > DDL > JDBC 组合叠加解析 SELECT * 与无列名 INSERT
+        JdbcConfigDto jdbcCfg = new JdbcConfigDto();
+        jdbcCfg.setEnabled(true);
+        jdbcCfg.setUrl(jdbcUrl);
+        jdbcCfg.setUsername("sa");
+        jdbcCfg.setPassword("");
+
+        ParseRequest req = new ParseRequest();
+        req.setEngine("HuaweiDWS");
+        req.setDdlMetadata("CREATE TABLE dws.target_summary (oid BIGINT, uid BIGINT, pay_amt DECIMAL(18,2));");
+        req.setJdbcConfig(jdbcCfg);
+        req.setSql("INSERT INTO dws.target_summary SELECT * FROM ods.jdbc_orders");
+
+        ParseResponse resp = MAPPER.readValue(
+                httpPost(baseUrl + "/api/parse", MAPPER.writeValueAsString(req)), ParseResponse.class);
+        assertTrue(resp.isSuccess(), resp.getErrorMessage());
+        assertEquals(3, resp.getMergedGraph().getColumnEdges().size());
+        assertTrue(resp.getMergedGraph().getColumnEdges().stream()
+                .anyMatch(e -> "ods.jdbc_orders.order_id".equalsIgnoreCase(e.getSourceId())
+                        && "dws.target_summary.oid".equalsIgnoreCase(e.getTargetId())));
+
+        // 3. 测试 /api/metadata/clear-cache
+        Map<String, Object> clearResp = MAPPER.readValue(
+                httpPost(baseUrl + "/api/metadata/clear-cache", "{}"), Map.class);
+        assertEquals(Boolean.TRUE, clearResp.get("success"));
     }
 
     private String httpGet(String urlStr) throws Exception {
